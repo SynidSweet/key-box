@@ -216,7 +216,7 @@ test('KBOX-47 the TLS connector checks the certificate against the host name', a
   await assert.rejects(createTlsConnector({ ca }).connect({ address: '127.0.0.1', port, servername: 'api.pathplat.example' }, new AbortController().signal));
 });
 
-test('KBOX-47 deploy/egress-hosts.json names every push host for core push only and every runtime.lock download host plus release-assets.githubusercontent.com for the update intake only (revision 7)', () => {
+test('KBOX-47 deploy/egress-hosts.json names every push host for core push only and every runtime.lock download host for the update intake only', () => {
   const parsed = parseEgressHosts(JSON.parse(readFileSync(new URL('../deploy/egress-hosts.json', import.meta.url), 'utf8')) as unknown);
   assert.ok(parsed.ok);
   const push = JSON.parse(readFileSync(new URL('../src/data/push-hosts.json', import.meta.url), 'utf8')) as string[];
