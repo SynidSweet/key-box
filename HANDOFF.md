@@ -114,8 +114,9 @@ outside the repo.
   (`console_device` `/dev/tty1`); `egress-hosts.json` (non-adapter hosts: the push services, `nodejs.org`, `github.com`);
   `cloud-init.yaml` (the Pi bootstrap: ssh purged, hardening, stage-0 time, apt over `https://ports.ubuntu.com`, release download and H
   check, firewall, chrony and tailscale, `kb-bench`, `kb-ready`, the setup code; each step writes `/var/lib/kb-bootstrap/step`).
-- Tests: `test/*.test.ts` named for the behaviour (the spec's rule ids are in the test titles); `test/journeys/` (J2 `relayed-call`, J3 in
-  one process `ordinary-rotation`, J5 `recovery`, J6 `share`, `process-split` is root-only); `test/contracts/` (one suite per port, run
+- Tests: `test/*.test.ts` named for the behaviour (the spec's rule ids are in the test titles); `test/journeys/` (J1 `admin-rotation`, one process because the real
+  TrustPort is root's kb-install; J2 `relayed-call`; J3 `ordinary-rotation` in one process with a clock (grace end, `vercel_env`) and
+  `rotation-processes` as core and kb-relay processes; J4 `update-install`, installer logic without root; J5 `recovery`, J6 `share`, `process-split` is root-only); `test/contracts/` (one suite per port, run
   against the fake); `test/arch*` (architecture probe); `test/kit/` (shared helpers; add files, do not edit lines; it must not import
   `src/pure/{webauthn,cose,challenge}`); `test/support/*-world.ts` (`approveWorld`, `rotationWorld`, `routesWorld`, `shareWorld`,
   `relay-world`, `install-world`, `delete-world`, `google-world`, `vercel-world`, `lend-world`) and `demo-pages.ts` (a real core, one URL
@@ -136,8 +137,9 @@ outside the repo.
    each machine is enrolled with the owner's phone approval. No agent ever gets a login, root or console on the box.
 3. Checked against the code on `e1960a1`:
    - `delete_key` executor: built (KBOX-62; `src/main-core.ts:232` wires it, `src/shell/rotation.ts:124` is the executor). Not open.
-   - Journeys J1 and J4: still open, no file in `test/journeys/` (J1 setup then an admin rotation; J4 an update approved, installed,
-     then a bad bundle rolled back). J3 still runs in one process (`test/journeys/ordinary-rotation.test.ts:1`); the two-process J3 is open.
+   - Journeys J1, J4 and the two-process J3: built 2026-12-19 (`test/journeys/admin-rotation`, `update-install`,
+     `rotation-processes`). Not open. J1 runs in one process (the spec says separate processes; a separately started core cannot
+     finish setup without root's kb-install); J4 leaves the real systemd restart and health check unverified.
    - Release downloads into `<H>.bin`: still open. Core only reads and cleans `<H>.bin` (`src/shell/updater.ts:24,144`) and the installer
      refuses a changed pin without it (`src/shell/installer.ts:278-301`, `lock`); nothing downloads. GitHub's redirect host must join
      `deploy/egress-hosts.json` (caller `update`) when it is built (the `github.com` row says so).
