@@ -34,6 +34,7 @@ import { createRegistry } from './platforms/registry.ts';
 import { createAdapterHttp } from './shell/adapter-http.ts';
 import { createTrustInstaller } from './shell/trust-installer.ts';
 import { createUpdater } from './shell/updater.ts';
+import { createBinaryFetcher } from './shell/binary-fetcher.ts';
 import type { Executor } from './shell/approvals.ts';
 import { createPlatformSource } from './shell/platform-source.ts';
 import { deletingKeyrefs, isDeleting } from './shell/deletion-store.ts';
@@ -184,6 +185,7 @@ export async function startCore(env: NodeJS.ProcessEnv, runtime: CoreRuntime = s
       return approve.approvals;
     },
     events: parts.events,
+    binaries: createBinaryFetcher({ egress, scheduler, clock, audit: parts.audit }),
   });
   const running = updater.running();
   if (running === undefined) journal('no_release');

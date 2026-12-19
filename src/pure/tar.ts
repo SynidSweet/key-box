@@ -12,11 +12,11 @@ export type TarRefusal = 'truncated' | 'bad_header' | 'entry_type' | 'extended_h
 
 export type TarParse = { readonly ok: true; readonly entries: readonly TarEntry[] } | { readonly ok: false; readonly code: TarRefusal };
 
-const BLOCK = 512;
-const MAGIC = [0x75, 0x73, 0x74, 0x61, 0x72]; // "ustar"
+export const BLOCK = 512;
+export const MAGIC = [0x75, 0x73, 0x74, 0x61, 0x72]; // "ustar"
 
 /** An octal field: digits, then spaces or NULs to its end. A base-256 field (high bit set) or anything else is refused. */
-function octal(header: Uint8Array, offset: number, width: number): number | undefined {
+export function octal(header: Uint8Array, offset: number, width: number): number | undefined {
   const field = header.subarray(offset, offset + width);
   let value = 0;
   let i = 0;
@@ -33,16 +33,16 @@ function octal(header: Uint8Array, offset: number, width: number): number | unde
 }
 
 /** A NUL-terminated field. A NUL followed by more non-NUL bytes is not a name and is refused. */
-function nameField(header: Uint8Array, offset: number, width: number): Uint8Array | undefined {
+export function nameField(header: Uint8Array, offset: number, width: number): Uint8Array | undefined {
   const field = header.subarray(offset, offset + width);
   const end = field.indexOf(0);
   if (end === -1) return field;
   return field.subarray(end).every((b) => b === 0) ? field.subarray(0, end) : undefined;
 }
 
-const isZero = (bytes: Uint8Array): boolean => bytes.every((b) => b === 0);
+export const isZero = (bytes: Uint8Array): boolean => bytes.every((b) => b === 0);
 
-function checksumOk(header: Uint8Array): boolean {
+export function checksumOk(header: Uint8Array): boolean {
   const stored = octal(header, 148, 8);
   let sum = 0;
   for (let i = 0; i < BLOCK; i += 1) sum += i >= 148 && i < 156 ? 0x20 : (header[i] ?? 0);

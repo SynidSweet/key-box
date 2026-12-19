@@ -29,3 +29,21 @@ export function parseRuntimeLock(text: string): readonly PinnedBinary[] | undefi
   }
   return BINARY_NAMES.every((n) => out.some((b) => b.name === n)) ? out : undefined;
 }
+
+/** The largest binary kb-install reads and core downloads (KBOX-6): one bound for both sides. */
+export const BINARY_LIMIT = 256 * 1024 * 1024;
+
+/** The pins an update must download: each whose sha256 differs from the running release's pin of that name (all of them
+ * when the running lock is missing). kb-install takes the others from the running release. */
+export const newPins = (next: readonly PinnedBinary[], running: readonly PinnedBinary[] | undefined): readonly PinnedBinary[] =>
+  next.filter((b) => running?.some((o) => o.name === b.name && o.sha256 === b.sha256) !== true);
+
+/** Where the binary sits in its official archive: the member the bootstrap extracts (`deploy/cloud-init.yaml`). */
+export function archiveMember(pin: PinnedBinary): string {
+  switch (pin.name) {
+    case 'node':
+      return `node-v${pin.version}-linux-${pin.arch}/bin/node`;
+    case 'caddy':
+      return 'caddy';
+  }
+}

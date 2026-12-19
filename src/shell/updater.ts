@@ -1,7 +1,8 @@
 // KBOX-6, core's half of an update. `POST /api/updates` takes the tar, computes H itself, keeps the tree in its own staging
 // directory and opens one `install_update` approval {install: H, commit: C, base: H0}. On approval it checks that `current`
 // is still H0 and writes `<H>.request` for kb-install with the proof the phone sent; core itself writes nothing under
-// /opt/keybox. `settle` reads root's answer and emits `update.state`.
+// /opt/keybox. Before it opens the approval, the intake downloads each new pinned binary into `<H>.bin` and verifies it
+// (binary-fetcher.ts); a failed download opens nothing. `settle` reads root's answer and emits `update.state`.
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import type { EventLog } from '../ports/events.ts';
@@ -11,12 +12,16 @@ import { parseRootResult } from '../pure/install-request.ts';
 import type { InstallRequest } from '../pure/install-request.ts';
 import { RELEASE_HASH, RELEASE_LIMITS, countChanges, fileSha256, releaseHash } from '../pure/release-hash.ts';
 import type { HashedFile } from '../pure/release-hash.ts';
-import { parseRuntimeLock } from '../pure/runtime-lock.ts';
+import { newPins, parseRuntimeLock } from '../pure/runtime-lock.ts';
 import type { UpdateChanges } from '../pure/words.ts';
 import { parseTar } from '../pure/tar.ts';
+import type { TarEntry } from '../pure/tar.ts';
+import { intakeRefusal } from '../pure/binary-download.ts';
 import type { Requester } from '../pure/slots.ts';
 import type { Approvals, Executor, Proposed } from './approvals.ts';
 import type { Route } from './http.ts';
+import { DownloadRefused, refusingBinaryFetcher } from './binary-fetcher.ts';
+import type { BinaryFetcher } from './binary-fetcher.ts';
 import { markSettled, writeRootRequest } from './trust-installer.ts';
 
 export const TAR_TYPE = 'application/x-tar';
@@ -35,6 +40,8 @@ export interface UpdaterDeps {
   readonly propose: (input: { readonly action: Action; readonly requester: Requester }) => Proposed;
   readonly approvals: () => Pick<Approvals, 'pending' | 'waiting' | 'executed'>;
   readonly events: Pick<EventLog, 'append'>;
+  /** Downloads each new pinned binary at intake. Without one, an update that pins a new binary is refused `download_off`. */
+  readonly binaries?: BinaryFetcher;
 }
 
 export interface Updater {
@@ -78,6 +85,29 @@ export function createUpdater(deps: UpdaterDeps): Updater {
     }
   };
 
+  const fetcher = deps.binaries ?? refusingBinaryFetcher;
+  /** The update an intake is staging and downloading now: one at a time, and `prune` leaves it alone. */
+  let taking: string | undefined;
+
+  /** The running release's lock; undefined when it is missing or does not parse (then every pin is new, as kb-install sees it). */
+  const runningLock = (h0: string): ReturnType<typeof parseRuntimeLock> => {
+    const file = join(dirname(realpathSync(deps.currentLink)), h0, 'runtime.lock');
+    return existsSync(file) ? parseRuntimeLock(readFileSync(file, 'utf8')) : undefined;
+  };
+
+  /** KBOX-6: each pinned binary whose hash differs from the running release's goes to `<H>.bin/<name>`, verified. A bundle
+   * whose lock is missing or bad downloads nothing: kb-install refuses it `lock`. */
+  const download = async (h: string, h0: string, entries: readonly TarEntry[]): Promise<void> => {
+    const dir = join(deps.stagingDir, `${h}.bin`);
+    rmSync(dir, { recursive: true, force: true });
+    const lockEntry = entries.find((e) => e.kind === 'file' && e.path === 'runtime.lock');
+    const lock = lockEntry?.kind === 'file' ? parseRuntimeLock(Buffer.from(lockEntry.bytes).toString('utf8')) : undefined;
+    const wanted = lock === undefined ? [] : newPins(lock, runningLock(h0));
+    if (wanted.length === 0) return;
+    mkdirSync(dir, { mode: 0o750 });
+    for (const pin of wanted) await fetcher.fetch({ release: h, pin, dir });
+  };
+
   const intakeRoute: Route = {
     method: 'POST',
     path: '/api/updates',
@@ -86,7 +116,7 @@ export function createUpdater(deps: UpdaterDeps): Updater {
     open: false,
     takesBody: false,
     rawBody: { type: TAR_TYPE, limit: TAR_BODY_LIMIT },
-    run: (input) => {
+    run: async (input) => {
       const commit = input.query.get('commit');
       if (commit === null || !/^[0-9a-f]{40}$/.test(commit) || [...input.query.keys()].length !== 1) throw new ApiError('bad_request');
       const parsed = parseTar(input.raw ?? new Uint8Array());
@@ -94,7 +124,21 @@ export function createUpdater(deps: UpdaterDeps): Updater {
       const h = releaseHash(parsed.entries.flatMap((e) => (e.kind === 'file' ? [{ path: e.path, executable: e.executable, sha256: fileSha256(e.bytes) }] : [])));
       const h0 = release();
       if (h === h0) throw new ApiError('conflict', 'already_current');
-      stage(h, parsed);
+      if (taking !== undefined) throw new ApiError('conflict', 'update_busy');
+      taking = h;
+      try {
+        stage(h, parsed);
+        await download(h, h0, parsed.entries);
+      } catch (error) {
+        // Nothing of a failed intake stays: no tree, no binary, and no approval is opened.
+        rmSync(join(deps.stagingDir, h), { recursive: true, force: true });
+        rmSync(join(deps.stagingDir, `${h}.bin`), { recursive: true, force: true });
+        if (!(error instanceof DownloadRefused)) throw error;
+        const refusal = intakeRefusal(error.code);
+        throw new ApiError(refusal.error, refusal.detail);
+      } finally {
+        taking = undefined;
+      }
       const proposed = deps.propose({ action: { kind: 'install_update', install: h, commit, base: h0 }, requester: { kind: 'token', label: input.actor } });
       return { status: 201, json: { approval_id: proposed.approval_id, hash: h, base: h0 } };
     },
@@ -134,8 +178,7 @@ export function createUpdater(deps: UpdaterDeps): Updater {
     if (!existsSync(staged) || !existsSync(base)) return undefined;
     const after = treeFiles(staged);
     const before = treeFiles(base);
-    const oldLock = lockOf(before, base) ?? [];
-    const binaries = (lockOf(after, staged) ?? []).filter((b) => !oldLock.some((o) => o.name === b.name && o.sha256 === b.sha256)).map((b) => ({ name: b.name, version: b.version, sha256: b.sha256, url: b.url }));
+    const binaries = newPins(lockOf(after, staged) ?? [], lockOf(before, base)).map((b) => ({ name: b.name, version: b.version, sha256: b.sha256, url: b.url }));
     const result = { ...countChanges(before, after), binaries };
     counted.set(key, result);
     return result;
@@ -149,7 +192,7 @@ export function createUpdater(deps: UpdaterDeps): Updater {
     const needed = new Set([...approvals.pending('install_update'), ...approvals.waiting('install_update')].flatMap((a) => (a.action.kind === 'install_update' ? [a.action.install] : [])));
     for (const name of readdirSync(deps.stagingDir)) {
       const h = STAGED.exec(name)?.[1];
-      if (h !== undefined && !needed.has(h)) rmSync(join(deps.stagingDir, name), { recursive: true, force: true });
+      if (h !== undefined && h !== taking && !needed.has(h)) rmSync(join(deps.stagingDir, name), { recursive: true, force: true });
     }
   };
 

@@ -5,6 +5,7 @@
     { "host": "web.push.apple.com", "purpose": "Web Push to Safari and iOS home-screen apps (KBOX-22)", "caller": "push" },
     { "host": "*.notify.windows.com", "purpose": "Web Push to Edge on Windows (KBOX-22)", "caller": "push" },
     { "host": "nodejs.org", "purpose": "the pinned Node binary named in runtime.lock (update intake, KBOX-6)", "caller": "update" },
-    { "host": "github.com", "purpose": "the pinned Caddy binary named in runtime.lock (update intake, KBOX-6); its release download redirects to a GitHub asset host, added when downloads are built", "caller": "update" }
+    { "host": "github.com", "purpose": "the pinned Caddy binary named in runtime.lock (update intake, KBOX-6); its release download answers 302 to release-assets.githubusercontent.com", "caller": "update" },
+    { "host": "release-assets.githubusercontent.com", "purpose": "GitHub's release asset host that github.com's Caddy download redirects to (seen with a HEAD request on 2026-12-19; update intake, KBOX-6)", "caller": "update" }
   ]
 }

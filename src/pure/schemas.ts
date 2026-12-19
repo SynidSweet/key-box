@@ -247,6 +247,8 @@ export const AUDIT_SCHEMAS = {
   'approvals.sweep_failed': { code: text(CODE) },
   /** The updater's 5-second settle threw (core's own timer); a fixed code, nothing of the failure. The next settle is still scheduled. */
   'update.settle_failed': { code: text(CODE) },
+  /** KBOX-6: one row per binary an update intake downloaded; the row's ref is H. `code` is the fixed refusal when it was not verified. */
+  'update.download': { binary: oneOf('node', 'caddy'), result: oneOf('verified', 'refused'), code: optional(text(CODE)) },
   /** KBOX-24: the daily grant check removed a key's grants; the row's ref is the key, `code` names the permission or why the check failed. */
   'grant.suspended': { code: text(CODE) },
   /** KBOX-24: the daily grant check threw (core's own timer); a fixed code, nothing of the failure. The next check is still scheduled. */

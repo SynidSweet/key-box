@@ -19,7 +19,7 @@ import type { InstallRefusal, InstallRequest, RootResult, TrustRefusal } from '.
 import { approverKeys, keptProofHolds } from '../pure/kept-proof.ts';
 import type { TrustCopy } from '../pure/kept-proof.ts';
 import { RELEASE_HASH, RELEASE_LIMITS, checkSegment, fileSha256, releaseHash } from '../pure/release-hash.ts';
-import { parseRuntimeLock } from '../pure/runtime-lock.ts';
+import { BINARY_LIMIT, parseRuntimeLock } from '../pure/runtime-lock.ts';
 import { DOMAIN_NAME, approverAddOf } from '../pure/actions.ts';
 import { decodeJsonBody } from '../pure/schemas.ts';
 import { createCodeRoot, readBootId } from './console.ts';
@@ -110,8 +110,6 @@ const MIN_HEALTH_MS = 10_000;
 /** A copy (its reads, hashes and writes) ends early enough to leave a restart, a self-check, a health check and a rollback
  * restart inside the run. */
 const AFTER_COPY_MS = 2 * RESTART_WITHIN_MS + SELF_CHECK_WITHIN_MS + MIN_HEALTH_MS;
-/** A pinned binary is read into memory to be hashed; Node's and Caddy's builds are well under this. */
-const BINARY_LIMIT = 256 * 1024 * 1024;
 
 class Refusal extends Error {
   readonly code: InstallRefusal;
