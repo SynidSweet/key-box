@@ -112,6 +112,440 @@ holds the exact composition and supersedes those mentions.
 
 **Build units of this revision** (each lands when its own gate passes; the ones that turn pre-existing tests red land together as one integration branch, so main is never red): `spec-rev5` (this section; `docs/spec.md` only), `retire-oracle-hosts` (the only unit that deletes pre-existing tests; the support-file changes that composing the new origin forces), `host-model` (`KBOX-63`), `sqlite-durable`, `console-qr` and `console-tty1` (`KBOX-66`), `remove-idle` (`KBOX-21`), `caddy-tailnet` (`KBOX-44`), `kb-join` (`KBOX-64`), `install-time-gate` and `update-selfcheck` (`KBOX-6`), `bench-facts` (`KBOX-67`), `pi-bootstrap` (`KBOX-48`, `KBOX-46`, `KBOX-65`, `KBOX-67`), `checklist-pi` (`docs/setup-checklist.md`, `src/pure/words.ts`), `release-v2`, and later `google-jwks` (`KBOX-41`, `KBOX-47`, `KBOX-55`). Mission-control and devbox amendments (AKEY-3 and the cards, KBA-13 wording) are those sides' own specs. No build unit edits a pre-existing test other than `retire-oracle-hosts`; every new test goes in a new file.
 
+## Revision 6 (the spare key pool)
+
+On the paste-only platforms (Anthropic and Stripe, `KBOX-40`) every rotation today asks the owner to make a key at the platform and paste it on the phone. The owner asked on 2026-12-19: "Optionally, we make a lot of keys in a batch, all on no expiration, and rotate between those, setting the old ones to inactive. Is this an option for Stripe as well?" Rotation stays on the box (owner direction). This section adds the **spare key pool**: the owner pastes several keys for one stored key in one sitting, and later rotations of that key take the next spare instead of asking for a paste. It adds `KBOX-68` to `KBOX-74`, amends nineteen rules in place and retires nothing. Where a rule below conflicts with older text, this section governs, and the older rule carries "Amended in revision 6" at its own place; old wording stays as history. The highest id before this revision was `KBOX-67`, checked on key-box main `f2b7b66`. Keyless access (Anthropic Workload Identity Federation for app relays) is out of scope. The pool is for keys that cannot use it.
+
+**How the older rules read now.** Wherever a rule names "a paste task" as the way a paste-source key's rotation gets its value (`KBOX-12`, `KBOX-34`, `KBOX-51` step 3, `KBOX-52`), it now reads "a paste task, or the key's next spare when the key has a usable one (`KBOX-71`)". Wherever a rule lists the values the box holds for a key, so that they are watched by the relay scanner, counted live or erased (`KBOX-14`, `KBOX-62`), the list now includes every spare whose value the vault holds (`KBOX-68`). The share file (`KBOX-33`) lists a spare only from its take until the sweep after its generation's promote (`KBOX-70`).
+
+**Vendor facts this section rests on** (vendor documentation read 2026-12-19. These are facts from the documents, not live probes. Anything not listed here is UNVERIFIED.)
+- Anthropic Admin API (`https://platform.claude.com/docs/en/api/admin.md`): `GET /v1/organizations/api_keys` lists keys, `GET …/api_keys/{id}` reads one, `POST …/api_keys/{id}` updates one. The update body takes `name` (1 to 500 characters) and `status`, which can be set to `active`, `inactive` or `archived`. A listed key's status can also be `expired`, which cannot be set. Only Admin API keys can be deleted; the documentation says to archive any other key. There is no create endpoint: keys are made only in the Console. Each key has a read-only `expires_at` (RFC 3339, or null). The documentation does not say whether `inactive` to `active` is accepted, or whether `archived` is final (probes below). A web summary the owner pasted says the Console offers an expiry at creation (3 h, 1 d, 7 d, 30 d, a date, never) and emails the creator before a key of 3 days or more expires. That summary is UNVERIFIED and nothing here relies on it.
+- Stripe (`https://docs.stripe.com/keys`): for a normal account, secret and restricted keys are created, revealed, rotated and expired only in the Dashboard. The preview `POST /v2/iam/api_keys` serves only approved Stripe Apps acting on their users' accounts, so the box cannot use it. There is no inactive state: a key works until it expires, and expiring is permanent. The Dashboard's "Rotate key" keeps the old key working for up to 7 days. A live-mode secret value is shown once. Access policies (IP, or ASN plus country plus blocked sources) can limit where a key works.
+
+**What the pool changes for the owner, in one paragraph.** The owner makes several keys at the platform in one sitting and pastes them into one "Spare keys" task on the phone. After that, each scheduled rotation of that key is a single approval tap (`KBOX-7` keeps one approval per rotation of an admin key), with no visit to the platform and no paste. On Anthropic, once the probes of `KBOX-72` pass, the box keeps each spare switched off (`inactive`) until it is used, and ends the old key itself as today (`KBOX-51` step 10, the retirer). Until then Anthropic spares are held live, like Stripe's. On Stripe a spare works from the moment it is made, and the owner still expires the old key in the Dashboard at each rotation (step 10 `owner_ends`, unchanged), because Stripe has no inactive state and no API for keys. When a key's spares run low, the box asks for more. When they run out, the next rotation asks for a paste exactly as today.
+
+**`KBOX-68` The pool: what a spare is, which keys have one, where it lives.** Source: the owner's words of 2026-12-19; decided here. A **spare** is a value the owner pasted for one stored key ahead of need. The box holds it and may later make it that key's next generation. A spare is not a generation: it has no generation number, is never lent, pushed, delivered or relayed, and becomes a generation only when a rotation takes it (`KBOX-71`).
+
+**Which keys.** Only a key that meets all three conditions has a pool:
+- its platform is paste-source (`isPasteSource`: the entry has no issuer and the key is not box-made);
+- its class is `admin`;
+- it is not being deleted.
+
+A master key never has a pool (`pool_class`). Reasons: a spare master is a second live master credential; `KBOX-57` chooses a master from a key's current value; and how the Anthropic Admin API treats its own admin keys is outside the documented update route. An ordinary key never has a pool either: the box holds no ordinary key on a paste-only platform (`KBOX-34` `no_issuer`).
+
+**Store.** Migration 4 of `meta.db` (additive, `KBOX-56`) creates:
+`key_spares (keyref TEXT NOT NULL, seq INTEGER NOT NULL CHECK (seq >= 1), status TEXT NOT NULL CHECK (status IN ('held', 'settling', 'claimed', 'taken', 'dead', 'proven')), platform_key_id TEXT, platform_state TEXT NOT NULL DEFAULT 'active' CHECK (platform_state IN ('active', 'inactive', 'unknown')), expires_at INTEGER, paste_id TEXT NOT NULL, pasted_at INTEGER NOT NULL, run_id TEXT, taken_gen INTEGER, dead_code TEXT, dead_seen_at INTEGER, changed_at INTEGER NOT NULL, PRIMARY KEY (keyref, seq), CHECK (status <> 'claimed' OR run_id IS NOT NULL), CHECK (status <> 'taken' OR taken_gen IS NOT NULL), CHECK (status <> 'dead' OR dead_code IS NOT NULL)) STRICT`,
+together with `CREATE UNIQUE INDEX key_spares_one_live_id ON key_spares (platform_key_id) WHERE platform_key_id IS NOT NULL AND status IN ('held', 'settling', 'claimed')` and `CREATE INDEX key_spares_by_run ON key_spares (run_id) WHERE run_id IS NOT NULL`.
+
+The table holds **no `REFERENCES`**. It names its key by text, as the deletion ledger of migration 3 does. Reason: `meta.db` runs with foreign keys on, so a reference to `keys` would make the release before this one fail its own erase (`DELETE FROM keys`) while spare rows exist, and `KBOX-56` requires that release to keep working on the newer file (`KBOX-6`). What that release leaves behind is handled by the sweep (`KBOX-73`, `key_gone`).
+
+`seq` is the key's next number: one more than the highest `seq` of any row of the key, whatever its status. Numbers are never reused while the key's rows exist; the erase deletes them, so a key added again starts at 1.
+
+**Statuses:**
+- `held`: in the pool.
+- `settling`: the settle job (`KBOX-72`) is changing its state at the platform. No take can claim it.
+- `claimed`: a run is taking it (`run_id` set).
+- `taken`: it became generation `taken_gen`. It goes back to `held` only when its run fails before any push was intended (`KBOX-71`).
+- `dead`: the box will not use it. Its value is kept and watched until proven (`dead_code` names why: `absent`, `refused`, `verifier_rejected`, `expired`, `archived`, `inactive_outside`, `duplicate`, `lost`, `key_deleting`, `key_gone`).
+- `proven`: proven dead twice (`KBOX-73`), and its value file is deleted. The word is `proven`, not `retired`, because `retired` is a generation's status and only the generation writers may write it.
+
+Only `held` is usable. `platform_state` is what the box last knew of the key at its platform. `unknown` means a status call went out and no answer was recorded.
+
+**Transitions.** `held` to `settling`, `claimed` or `dead`; `settling` to `held` or `dead`; `claimed` to `held`, `taken` or `dead`; `taken` to `held` (only `KBOX-71`'s return before any push); `dead` to `proven`. Every transition is one compare-and-set on the row's expected status (and, for a `claimed` row, on its `run_id`; for a `taken` row, on its `taken_gen`). A transition whose expected status no longer holds changes no row, and the writer then makes no further row write for that spare. This is the one rule that keeps the take, the settle job, the daily check, the deletion and the proof watch from acting on one spare at once. The rule governs row writes only: a platform call that undoes a change the box already made at the platform is made whatever the row's status is by then (`KBOX-72` settle steps 3 and 4). At start-up, before the first tick, every `settling` row returns to `held` with `platform_state` `unknown` (its job died with the process).
+
+**Vault.** A spare's value lives in the vault at ref `spareRef(keyref) = "spares/" + keyref`, with the generation slot set to `seq`, so the file is `<root>/spares/<keyref>/<seq>`. The `Vault` port is unchanged. A keyref is `<platform>/<project>/<NAME>` (`keyrefOf`, which always gives three segments, `src/pure/class.ts:39-42`), so a spare ref has four, and it cannot collide with a key's own ref as long as no platform is called `spares`. The registry check (`checkRegistry`) therefore refuses an entry with id `spares`. `spareRef` is composed in one pure function (`src/pure/spares.ts`) and nowhere else.
+
+**Write order** (one rule for every writer): the row is inserted before its file is written. A spare's file is deleted only on one of three paths: a `taken` spare whose generation now holds the value (`KBOX-71`); a `proven` one (`KBOX-73`: by the proof, or by the sweep after a crash between the proof's transaction and the delete); or the erase (`KBOX-74`). Because of this order, a crash can leave a row without a file (`KBOX-73` marks it `dead` `lost`), but never a file without a row, which no watcher would see.
+
+**Limits.** `POOL_MAX = 10`: a key holds at most 10 spares in `held`, `settling` or `claimed`. `SPARES_PER_SUBMIT = 10` (see `KBOX-69` for the owner decision this number waits on).
+
+**Module and transactions.** `src/shell/spare-store.ts` holds every SQL statement that reads or writes `key_spares`. `src/pure/spares.ts` owns `spareRef`, the order in which spares are taken, the usable test and the share labels. The store has two faces, following the existing code:
+- `SpareStore`, built by the box's production wiring from the same `meta.db`, beside the rotation store. Each of its methods changes only `key_spares` (insert, claim, release, the settle job's and daily check's writes, the rebind, the proof, the sweep's marks, the start-up return) and opens its own write transaction (`inTransaction`, `src/shell/db.ts:140-150`), as every store method does.
+- Four exported **in-transaction writers**. Each takes the caller's `db` and opens no transaction, for the four changes that must commit together with another store's rows. This is how `insertEvent` (`src/shell/events.ts:23`) is called inside every store's own transaction, and how the deletion store already writes run, generation, grant and delivery rows inside one transaction of its own (`src/shell/deletion-store.ts:139-196`). A nested `BEGIN IMMEDIATE` is never used.
+
+| Writer | Called inside | On a compare-and-set miss |
+|---|---|---|
+| `takeSpareIn`: `claimed` by the run to `taken` with `taken_gen` | `RotationStore.putSpareGen`, new: `putGen`'s statement, this writer and one `key.changed`, in one transaction (`KBOX-71` (f)) | throws `ApiError('conflict', 'spare_moved')`, so no generation row is written either |
+| `returnSpareIn`: `taken` with this `taken_gen` to `held` | `RotationStore.failSpareGen`, new: the generation `failed`, this writer and one `key.changed`, in one transaction (`KBOX-71`, the return before any push) | throws, so the generation stays as it was |
+| `killSparesIn`: every `held`, `settling` or `claimed` spare of the key to `dead` `key_deleting` | `DeletionStore.open`, inside its existing transaction (`KBOX-74`) | none: it kills what is still live |
+| `proveSparesIn`: the listed `dead` spares to `proven` | `DeletionStore.retireBatch`, which gains an optional list of spare `seq`s (default none, so every existing caller is unchanged) | none: a row no longer `dead` is skipped |
+
+The erase deletes the key's `key_spares` rows through its existing loop over `ERASED_TABLES` (`deletion-store.ts:31`, the loop in `erase` at `:187`), as it does for every listed table. That loop is the one statement outside `spare-store.ts` that touches the table, and it names no table in its text. Rejected: one spare-store method that also inserts the generation row (a second copy of `putGen`'s statement, and a second writer of `rotation_gens`); a transaction port shared by every store (no precedent in the code, and every store method would need an in-transaction twin); two transactions with a repair afterwards (a crash between them leaves a spare `claimed` while its value is a generation, and the release would put that back in the pool as a held copy of a live key). The repair is still kept, as a guard (`KBOX-71` (a) and "Release").
+
+Test (`test/spare-store.test.ts`, `test/migrations-v4.test.ts`, new files):
+- a version-3 `meta.db` with rows reaches version 4 with every row kept and an empty `key_spares` with the columns above, and `NEWEST_META` is 4;
+- `PRAGMA foreign_key_list(key_spares)` is empty, and with foreign keys on, `DELETE FROM keys` for a key that has spare rows succeeds (the earlier release's erase);
+- `seq` is one more than the highest of any status after a `dead` and a `proven` row;
+- the unique live-id index refuses a second `held` row with the same platform key id, and accepts it once the first is `taken`;
+- each transition with the wrong expected status (or another run's id, or another `taken_gen`) changes no row;
+- a `settling` row is `held` and `unknown` after a restart;
+- `spareRef` of a keyref made by `keyrefOf`;
+- the registry refuses an entry with id `spares`;
+- an insert whose vault write throws leaves no row and no file;
+- each in-transaction writer, called inside an open `inTransaction`, opens no transaction of its own; `takeSpareIn` and `returnSpareIn` throw on a compare-and-set miss, and the caller's whole transaction is rolled back;
+- a source scan, in this test file and using the helpers of `test/arch/` by import (no file of `test/arch/` is edited), finds no SQL text naming `key_spares` outside `spare-store.ts` and the migration, and is itself shown to find a planted one.
+
+**`KBOX-69` Adding spares: one paste task, several values.** Source: decided here; `KBOX-7`, `KBOX-12`.
+
+**The action.** `add_spares {keyref}` is the 17th kind of `KBOX-53`, and it is paste-only. `src/pure/actions.ts` exports `PASTE_ONLY_KINDS = ['add_spares']`. `PROPOSAL_ROUTE_KINDS` leaves every paste-only kind out, so `POST /api/proposals` refuses `add_spares` as it refuses any kind outside that list. No approval executor is wired for it, and it never has an approval row. Its slot is `add_spares` with the key as subject. A paste task of this kind is the approval of adding spares to that one key. It is one action: it adds values to one key. One signed submit may import up to `SPARES_PER_SUBMIT` admin values of that key; this amends `KBOX-7`, which names importing an admin key as an action that needs an approval. **If the owner refuses that amendment, `SPARES_PER_SUBMIT` becomes 1** (each value its own signed submit) and nothing else in this section changes.
+
+**Who opens it.** Either of two callers:
+- `POST /api/spares {keyref}` (scope `control`, `KBOX-34`), answering `202 {paste_task_id}`. Refusals, checked in this order: unknown key `not_found`; then `rejected` with `no_pool` (not paste-source, or box-made), `pool_class` (not `admin`), `no_verifier` (`KBOX-58`: no verifier applies), `key_deleting` (an open deletion or a pending `delete_key`) or `pool_full` (already `POOL_MAX` in the pool). Slot conflicts answer as `KBOX-7` does.
+- The box itself, at low water (`KBOX-73`), as a box-originated proposal.
+
+**The page.** It shows the key in the box's words, the adapter's key page link, the platform's spare guidance (the words below), and between 1 and `SPARES_PER_SUBMIT` masked fields (autocomplete off; an "add a field" control). It also shows the fixed line "Only paste where you see your phrase."
+
+**The POST.** `/p/<id>` with body `{values: string[1..SPARES_PER_SUBMIT], proof}` and no `verify_hint`. The key's stored hint is used, because a spare must pass the same read call as the key. The challenge is `KBOX-12`'s `SHA-256("kbox-v1-paste" ‖ pasteId ‖ actionDigest ‖ nonce)` over the stored `add_spares` action. As for every paste today, neither the values nor their count are signed.
+
+A submit may also carry `finished: true` with no values. That needs the same proof, and it settles the task `done`.
+
+**Several submits per task.** A submit that holds at least one value leaves the task `pending`. A fresh page view gives a fresh nonce for the next submit. Reason: the phone may drop the page while the owner switches to the platform, and a Stripe live value is shown only once. The task settles `done` in two cases: on `finished`, or when the pool reaches `POOL_MAX`. Otherwise it expires at 14 days as any paste task does.
+
+**Whole-submit refusals,** checked after the proof and before any value is looked at: the key no longer exists (`not_found`), or it is being deleted (an open deletion or a pending `delete_key`: `key_deleting`). Either settles the task `failed` and stores nothing. A deletion's open also expires the key's pending `add_spares` task (`paste.expireNaming` covers `add_spares` as well as `rotate_key`).
+
+**Per-value checks, in order**, each refusing only that value with a names-only code:
+1. The `KBOX-12` floor (`too_short`) and the key's strict shape (`bad_shape`).
+2. **Kind:** a value the entry's new optional `valueIsMaster(value)` says is master is refused (`wrong_kind`). On Anthropic, that is a value with the admin key prefix of `KBOX-40`. A spare of an admin API key must never be an admin key that would then be pushed to app destinations.
+3. **Duplicate** (`duplicate`): refused if the value equals any value the vault holds for a key of the same platform (every generation file and every spare file, all statuses that still have a file) or an earlier value of the same submit. Values are compared as bytes with a length check and `timingSafeEqual`.
+4. **Pool full:** refused once the key holds `POOL_MAX` (`pool_full`).
+5. **Verifier:** the verifier that applies to the key (`verifierFor`; no other read of an entry's verifier), told the key's stored location and hint. `rejected` gives `verifier_rejected`; `unreachable` gives `verifier_unreachable`.
+6. **Binding**, only on an entry with `spares` (`KBOX-72`; Anthropic), only when none of the entry's `spares.bindsWith` probe ids is in its `unverified` list, and only when the key has a unique `KBOX-57` master. The box lists every key the master sees, any status, with a complete listing. It picks the listed keys whose `partial_key_hint` fits the value (`hintMatches`, the retirer's one function).
+   - With exactly one, the box checks the other direction: that listed key's hint must fit no other value the vault holds for the platform (generation files and spare files). Two-way uniqueness means the box never binds to a key it cannot tell apart from a key in use.
+   - A listed name starting `kbox_` refuses the value (`reserved_name`), because reconcile reads that prefix as the box's own.
+   - An `expires_at` earlier than now plus the key's grace plus 2 days refuses it (`expires_soon`), because such a spare could never be used.
+   - Otherwise the spare is bound: `platform_key_id` and `expires_at` are recorded.
+   - A `bindsWith` id still UNVERIFIED, no master, an incomplete or failed listing, no match, two matches or a failed reverse check leave the spare **unbound**. It is not refused. An unbound spare is held live, with `platform_key_id` null and `expires_at` null, and the result names `unbound`. No status call is ever made on an unbound spare. The daily check may bind it later (`KBOX-73`, rebind).
+7. **Store**, in one synchronous section with no `await` between its parts (the verifier and the listing above are awaited, so another submit or a deletion may have run meanwhile): the whole-submit refusals and checks 3 and 4 are asked again (refusing this value `key_deleting`, `duplicate` or `pool_full`); then the row is inserted (`held`, `platform_state` `active`); then the vault file is written (`KBOX-68` order). If the vault write fails, the row is deleted and the value is refused (`store_failed`).
+
+**The answer** is `200 {results: [{index, outcome: "held" | "refused", code?}], held_total}` when at least one value was held. It is `422 rejected` with the same `results` when none was; the task then stays pending and the fields are kept. No value or prefix is ever echoed. **Records:** each submit appends audit `spares.pasted {paste_id, held, refused}` (`KBOX-50`) and audit `approval.decided` with its approver as actor, as a paste is recorded today. Events: a submit that leaves the task pending emits none. The task emits exactly one `approval.decided` event: `approved` (with `approval.executed` `done`) when it settles `done`, or the existing `expired` event of the paste sweep at 14 days. Inactivation is never done inside the request (`KBOX-72`).
+
+**Words** (`KBOX-8`, pinned in `src/pure/words.ts`):
+- Title: "Spare keys for <keyref>".
+- "Make each spare at <platform> the way you made this key, then paste them here. The box keeps them and uses one each time this key is replaced."
+- Anthropic: "In the Console give each spare no expiry, the same workspace as this key, and a name that does not start with kbox_."
+- Stripe: "Use Create restricted key, never Rotate key (that ends the key in use). Give each spare the same permissions and access policy. Stripe shows a live key once: paste each one as it is shown."
+- After a submit: "Held <n> spare keys. Paste more, or tap Finished."
+
+Test (`test/spare-paste.test.ts`, `test/words-spares.test.ts`, new files; `softAuthenticator()`, `fakePlatform()`, the fake `test/fakes/anthropic-keys-admin.ts`):
+- `POST /api/spares`: each refusal code, and a master key and an ordinary key both refused `pool_class`;
+- `POST /api/proposals` with `add_spares` refused as a kind outside `PROPOSAL_ROUTE_KINDS`, and `PROPOSAL_ROUTE_KINDS` holds no paste-only kind;
+- the `KBOX-12` refusal table on the new body (no device signature, another paste id, a reused nonce, no view session);
+- a submit for a key with an open deletion, or a pending `delete_key`, is refused `key_deleting` and stores nothing; a deletion's open expires a pending `add_spares` task; a deletion opened while a submit's verifier call is in flight leaves no row and no file;
+- each per-value code, with the other values of the same submit held;
+- a value equal to the key's current generation, to a held spare, to another key's grace generation, and twice in one submit, each `duplicate`; two submits of the same value whose verifier calls overlap hold it once;
+- an admin-prefixed value refused `wrong_kind`;
+- an 11th value refused `pool_full`, also when two overlapping submits would together pass `POOL_MAX`;
+- with the `bindsWith` ids UNVERIFIED, no listing call is made and every spare is unbound;
+- with them proven, binding with one match records the id and `expires_at`; two matches, a reverse match against the current value, and an incomplete listing each hold the spare unbound;
+- a `kbox_` name gives `reserved_name`, and an expiry inside grace plus 2 days gives `expires_soon`;
+- every value refused gives 422 with the task still pending;
+- two submits on one task hold values from both, emit no `approval.decided` event between them, and `finished` settles the task with exactly one;
+- the 10th held value settles it;
+- the canary value is absent from every response, audit row and event;
+- the words.
+
+**`KBOX-70` Spares are watched: by the relay scanner always, in the share file only while being rotated in.** Source: `KBOX-14`, `KBOX-33`; decided here.
+
+**Relay scanner (`KBOX-14`).** Every spare whose value file the vault holds is watched as a held value until the file is deleted, whatever its status, and whether or not its key still exists. `lend-core`'s held set (`heldForms`, `src/shell/lend-core.ts:147-156`, which today walks the snapshot's keys only) adds the forms of every spare file, read through the vault at `spareRef(keyref)` and `seq`, cached like generations, and journalled `forms_unbuildable` like them. The list comes from a new optional member of `LendCoreDeps`, `spares?: () => readonly {keyref, seq}[]` (every row that is not `proven`; a row whose file is missing is skipped), which the core's wiring passes; absent, the held set is today's. It reads rows, not keys, so a `key_gone` spare is watched.
+
+**Share file (`KBOX-33`).** The share file lists a spare only while it is `taken` and its file exists: from the take (`KBOX-71` (f)) until the sweep after its generation's promote, or its run's end, deletes the file. Held, settling, claimed and dead spares are not listed. Reason: the share file lists values that were live in destinations (current and retired generations; "a pending or failed one never was", `src/shell/share-source.ts:28`), and devbox looks for those in agent work. A spare that was never taken was never pushed, delivered, lent or relayed, so no agent and no destination ever had it. A taken one may be in a destination while its generation is `pending`, which the share file does not list for a pasted key (`share-source.ts:37-43`, notes finding 2). The relay scanner still watches every spare file.
+
+The format, the header and devbox are unchanged. The share source lists one entry set per taken spare file, once per project as for a generation (`share-source.ts:58-62`). Its `gen` is a **label**: the key's top generation number T (the highest over its `rotation_gens` rows and `vault.generations(keyref)`) plus 1, 2, … in `seq` order, `retired: false`. Labels are unique by construction, so the one-entry-per-identity rule of `share-build` holds. Coverage items follow the entries. A label is not a promise of a generation number; a reader needs none, because a hit names a value of that key which the box holds. Between the promote and the next sweep the value is listed twice (its generation and the label); `share-build` already turns a repeated digest into a decoy (`KBOX-33`). The share source reads the taken spares through a new optional member of `MetaShareSourceDeps`; absent, the file is today's. The take's transaction and the cleanup each write one `key.changed` (`KBOX-71`), on which the share writer runs (`KBOX-33` wiring).
+
+**Cost to devbox.** Devbox loads this file cold on every git hook, runq submit and devrun exit, and its `KBA-25` budget is measured on a realistic file of 3.8 MB. One entry set is 7 windowed entries of 10,240 bytes: about 96 KB of body in base64, and about 128 KB of file once the body is base64 again in the envelope. At rest, a key with spares adds **0 bytes**, whatever `POOL_MAX` and however many dead spares it has. During a pool rotation it adds about 128 KB per project the key is listed under, until the sweep after promote. That is at most one entry set per key, because a key has at most one active run (`rotation_one_active_run_per_key`, `src/shell/meta-schema.ts:32`). Listing every spare file instead would cost up to 10 × 128 KB = 1.28 MB per pool key and project at the default `POOL_MAX`, plus 128 KB for every dead spare for ever, since no entry can prove one today. Owner decision 7 records the choice.
+
+A spare of a key that was demoted to ordinary leaves the share file with its key (`KBOX-60`), and the relay scanner still watches it.
+
+Test (`test/spare-watch.test.ts`, new file; the reference matcher of `test/kit/`; rows are changed through `spare-store`'s own writes, so this unit needs no take):
+- the relay withholds a response carrying a planted raw or base64 copy of a held, a claimed, a taken-not-cleaned, a dead and a `key_gone` spare (through `lendWorld`'s new optional `spares` option);
+- the reference matcher finds a planted raw and a planted base64 copy of a taken-not-cleaned spare in the box's file;
+- a store with no spares gives a body byte-identical to the same store built before this rule, given the same salt and randomness; adding held, claimed and dead spares to it leaves the body byte-identical (the cost at rest is zero);
+- lend never resolves a spare: a lend of the key gives its generations only;
+- with two taken spares (a fixture), labels are T+1 and T+2 in `seq` order, both `retired: false`, and no identity appears twice;
+- marking a spare taken writes one `key.changed`, and the next body has one entry set per project for it; the cleanup removes it;
+- a proven spare (file deleted) has no entry and is not in the relay's held set.
+
+**`KBOX-71` A rotation takes the next spare.** Source: decided here; `KBOX-51`, `KBOX-17`, `KBOX-52`, `KBOX-34`.
+
+**The choice.** One function, `rotationSourceOf(source, pool, key, now)` in `src/shell/rotation-ports.ts`, returns `issuer`, `paste` or `spare`. It returns `spare` exactly when all of these hold:
+- the key is paste-source;
+- its class is `admin`;
+- it has at least one usable spare now.
+
+A spare is **usable at time t** when it is `held` and its `expires_at` is null or later than t plus the key's grace plus 2 days. `rotatesByPaste` becomes `rotationSourceOf(...) === 'paste'`. Every caller asks this one function:
+- `openRequest`;
+- the `rotate_key` executor;
+- `POST /api/rotations`;
+- `proposalRefusal` (a `spare` key with no verifier that applies is refused `no_verifier`, as a paste key is).
+
+**The wait after a request** (`requestWaits`) no longer follows the source. A slot waits while either wait runs: the latest box approval of the slot ended `denied` less than 7 days ago or `expired` less than 24 h ago, or the latest box paste task of the slot expired less than 24 h ago. Reason: a key's source can change between requests (spares run out after a refused approval), and the owner's refusal must still hold for 7 days. A key that only ever had one kind of request waits exactly as before.
+
+**Proposal.** For a `spare` key, a due rotation (`KBOX-52`) or `POST /api/rotations` opens a plain `rotate_key` approval (`202 {approval_id}`), never a paste task. The key's status becomes `awaiting_approval`. The page adds "The box puts one of the spare keys you pasted earlier in place of <keyref> (<n> held)." This is still one approval per rotation of an admin key (`KBOX-7`). The pool removes the paste, not the tap.
+
+**Execution.** The `rotate_key` executor, for a key whose source is `spare`, calls `orchestrator.start({keyref, origin: 'spare'})`. `start` accepts a paste-source key without a value only with origin `spare`. It refuses that origin with `rejected` `pool_empty` when the key has no usable spare, and the executor then answers `failed` `pool_empty`. The run opens at `issuing` with `gen_new` = top generation + 1, as every run does. If the source has become `paste` by the time the approval executes, the executor answers `paste_required` as today, and the next tick opens the paste task. `RunOrigin` and the audit `rotation.started` origin list both gain `spare`.
+
+**A pending paste task can use a spare.** When a `rotate_key` paste task is pending for a key that now has a usable spare (spares pasted while it waited), its page also offers "Use a spare key instead (<n> held)." The submit carries `{use_spare: true, proof}` and no value. The same challenge over the same `rotate_key` action is the approval, and the task settles by `start({origin: 'spare'})`. With no usable spare by then, it is refused `pool_empty` and the task stays pending.
+
+**Step 3 for origin `spare`** (`src/shell/spare-take.ts`, behind a `SpareTaker` port). The port is an optional member of the orchestrator's deps; with none, `start` refuses origin `spare` with `pool_empty`. The orchestrator's `issuing` step calls `take(run, {point})` before the `no_issuer` check, handing over its own private `point` exactly as it hands it to the deletion step (`src/shell/orchestrator.ts:262`), so the crash tests reach the taker's points through the existing `checkpoint` dep. Every write below on the claimed spare is a compare-and-set on `claimed` by this run (`KBOX-68`). If one changes no row, the run fails at `issuing` with `spare_moved`. This is a guard: a deletion cannot open while the run is active (`src/shell/meta-schema.ts:32`), and nothing else moves a claimed spare of a live run.
+- (a) **Resume.** If generation `gen_new` has a stored row, a spare still `claimed` by this run becomes `taken` with `taken_gen` = `gen_new` (a guard: the take's one transaction makes that state unreachable), and the step advances.
+- (b) **Candidate.** The spare `claimed` by this run, or else, in one transaction, the first usable `held` spare is claimed (`run_id` set). The order is earliest `expires_at` first, with null last, then `seq`. If none is usable, the run fails at `issuing` with `pool_exhausted` (`KBOX-17`: nothing to roll back, one failure notice). The step opens no paste task: the key's source is now `paste`, and the tick opens its paste task after `KBOX-52`'s 24 h wait after a failure, like any failed run.
+- (c) **Activation**, when the spare is bound and its `platform_state` is `inactive` or `unknown` (`KBOX-72`). This needs the `KBOX-57` master; with none (or two) the run fails with that code, and the spare returns to `held`. The step first writes `platform_state` `unknown`, then calls `setStatus(id, 'active')`, whose answer is one of five (`KBOX-72`):
+  - `done`: `platform_state` becomes `active`.
+  - `absent`: the spare becomes `dead` `absent`, then (b).
+  - `refused` (the platform refused this key's change): the spare becomes `dead` `refused`, then (b).
+  - `master_refused` (the master was refused, 401 or 403, or cannot be sent): the run fails `master_refused`, and the spare returns to `held`, `unknown`. No spare is killed for a fault of the master.
+  - `unreachable` (transport, timeout, 429, 5xx, any other status): the run fails `spare_unreachable`, and the spare returns to `held`, `unknown`.
+- (d) **Duplicate guard.** If the value equals the key's current or a grace generation's value, the spare becomes `dead` `duplicate`, then (b).
+- (e) **Verify** with the verifier that applies to the key.
+  - `ok`: go to (f).
+  - `rejected`: on a spare the box activated in this step, the verifier is asked again up to `ACTIVATION_SETTLE_TRIES = 3` times, `ACTIVATION_SETTLE_MS = 10_000` apart. Still `rejected` makes the spare `dead` `verifier_rejected`; the first such spare of the run sends one `box.notice` `spare_dead`; then (b).
+  - `unreachable`: the run fails `verifier_unreachable`, and the spare returns to `held`.
+- **Deaths per run.** After a spare dies in (c), (d) or (e), the step goes to (b). If (b) finds a usable spare but this run has already made `SPARE_DEATHS_PER_RUN = 2` spares dead, the run fails `spares_failing` instead, and the rest stay `held`. Reason: a fault that looks per-spare but is not (the platform refusing every reactivation, a verifier that rejects every value) ends at most two spares per run, and with the 24 h wait after a failure at most two a day, each with a notice.
+- (f) **Store.** `vault.put(keyref, gen_new, value)`. Then `RotationStore.putSpareGen` (`KBOX-68`): one transaction holding `putGen`'s statement (`pending`, **`platformKeyId` null**, the key's stored location), `takeSpareIn` (the spare becomes `taken` with `taken_gen`) and one `key.changed`. If `takeSpareIn` misses, nothing of the transaction is written and the run fails `spare_moved`. The id must stay null: a generation with a platform key id is read as box-made, and its ender as `issuer` (`enderOf`, `revoke-confirm.ts`). The spare's id stays on its row. Then audit `spare.taken`, and the step advances to `verifying`.
+
+**Failing at `issuing`.** A run of origin `spare` that fails at `issuing` returns its claimed spare to `held` (unless it died), and deletes the vault file at `gen_new` when that generation has no stored row (a crash between `vault.put` and the transaction leaves one). The value is still in the spare's own file. Then the run fails as any run fails at `issuing` (`KBOX-17`).
+
+**Crash recovery.** A run of origin `spare` never asks its platform to make a key, so no orphan can exist for it, and there is nothing for reconcile to wait for. So, in place of today's "an `issuing` run with nothing stored waits for reconcile":
+- `orchestrator.resume()` launches every active run of origin `spare`, also at `issuing` with nothing stored. Today it skips every `issuing` run whose generation is not stored. The skip now asks one predicate, `mayHoldOrphan(run)`: `issuing`, generation not stored, and origin not `spare`.
+- `orchestrator.retake(runId)`, for a run of origin `spare`, launches that same run. It is never abandoned and never restarted with origin `reconcile`. Today it abandons the run and calls `start` without a value, which throws `no_issuer` for a paste-source key and leaves the key `rotating`.
+- reconcile's `mayGoAgain(run)` answers true for origin `spare` before any listing. Reconcile skips the run anyway while it is leased, which it is once `resume` launched it.
+- `start` with origin `reconcile` is never called for a key whose run was of origin `spare`.
+
+At each crash point the step was written to resume:
+- **after the claim:** (b) finds the spare claimed by this run. There is no second claim.
+- **during activation** (after `unknown` was written, before or after the platform answered): (c) runs again. `active` sent to a key that is already active answers 200 (`anthropic.key-reactivate`, a precondition of inactive storage, so no spare is inactive before it is proven).
+- **after `vault.put`, before the transaction:** the file at `gen_new` has no row, so (a) does not advance; (b) takes the same spare; (f) writes the file again (the vault's `put` replaces it) and runs the transaction.
+- **after the transaction:** the generation is stored, so today's resume already launches the run, and (a) advances.
+
+The key's status follows the run as for every run; no abandoned spare run is left with the key `rotating`.
+
+Steps 5 to 10 run unchanged, except the rollback below. On Anthropic, step 10's retirer ends the old key by value as today. On Stripe, step 10 is `owner_ends` as today.
+
+**A failure before any push returns the spare** (amends `KBOX-17` for origin `spare`). The push step writes an intent receipt before each push call (`intendPush`, `orchestrator.ts:483`), so a run with no receipt row never sent the value to any destination; the only calls that carried it went to the platform's own verifier. When a run of origin `spare` rolls back with no receipt row (a failure at step 5, or at step 6 before its first push intent: for example a verifier unreachable, or no master), the rollback does this in place of making `gen_new` `grace` (`orchestrator.ts:758-759`):
+1. `RotationStore.failSpareGen`: one transaction in which `gen_new` becomes `failed`, the spare `taken` with this `taken_gen` returns to `held` (`returnSpareIn`), and `key.changed` is written;
+2. the vault file at `gen_new` is deleted (`vault.retire`); the value is still in the spare's own file;
+3. the run is marked `failed`.
+
+A resumed rollback that finds `gen_new` already `failed` goes straight to 2. No master is needed, as today for a rollback with nothing to undo (`orchestrator.ts:748`). The spare keeps its `platform_state`; one activated in (c) is set inactive again by the settle job. With any receipt row, the rollback is today's: `gen_new` becomes `grace` (watched, and ended at step 10's pace), and the spare stays `taken`, because its value may be in a destination, so it is never a spare again.
+
+**Release.** When a run of origin `spare` ends (`failed`, `abandoned`) with its spare still `claimed`, the spare returns to `held`, unless the run's `gen_new` has a stored row; then it becomes `taken` with that `taken_gen` (a guard, as in (a)). The release never puts back in the pool a spare whose value is a generation. This is done in the run's fail path, and again by the tick's sweep for a run that ended without it (a crash in the fail path, or a run the release before abandoned).
+
+**Cleanup after promote.** The tick's sweep deletes the file of a `taken` spare once its `taken_gen` is `current`, `grace`, `retired` or `failed`, or has no row, and then writes one `key.changed`, so the share file drops its entry. Until then, the value is watched as a spare (`KBOX-70`), because a `pending` generation of a pasted key is not watched. At the promote of a generation taken from a bound spare, the sweep also writes the key's `keys.expires_at` from the spare's `expires_at` (null when unbound), with the key's `key.changed`. It does this before deleting the file, and only when the stored value changes, so a crash between the two repeats it harmlessly. `KBOX-52`'s expiry rule then sets the next due date. These two sweep parts are built with this rule; `KBOX-73` adds the others.
+
+Test (`test/spare-take.test.ts`, new file; `rotationWorld` with its new optional `SpareTaker`, `FakeClock`, the fakes above; crash points use the orchestrator's existing `point` seam through `take(run, {point})`, adding `spare_claimed`, `spare_activating`, `spare_activated` and `spare_put`):
+- each caller of `rotationSourceOf` (`openRequest`, the executor, `POST /api/rotations`, `proposalRefusal`) and `requestWaits` for a key with no spares behaves exactly as before, as a negative control;
+- with one usable spare, due opens an approval and no paste task, and approving it runs to `current` with the spare's value and no paste;
+- the order is earliest expiry first, then `seq`;
+- a spare expiring inside grace plus 2 days is skipped;
+- a dead-at-verify spare is skipped, the next one is taken, with exactly one `spare_dead` notice;
+- activation answers `done`, `absent`, `refused`, `master_refused` and `unreachable` each give the stated outcome; with ten bound inactive spares and a master that answers 401, the run fails `master_refused` and all ten stay `held`;
+- three spares that each die at verify: two die, the run fails `spares_failing`, and the third is `held`;
+- every spare dead gives `pool_exhausted`, one failure notice, no paste task at once, and one box `rotate_key` paste task once 24 h have passed;
+- an approval refused while the key had spares, then the spares expiring: no paste task opens until 7 days after the refusal;
+- the verifier unreachable at (e) fails the run, and the spare is `held` again;
+- a crash at each of `spare_claimed`, `spare_activating`, `spare_activated`, `spare_put` and after the store transaction: a new core's `resume` and then `reconciler.run()` finish the run with the same run id, one claim, one generation and one `vault.put` file; `reconciler.run()` throws nothing and audits no `reconcile_failed`; no run of origin `reconcile` is opened; the key ends `works`;
+- `retake` of an unleased spare run at `issuing` keeps its run id; `mayGoAgain` of it makes no listing call;
+- negative control: an `issuing` run of origin `approval` with nothing stored is still skipped by `resume` and restarted by `retake` as before;
+- a run that fails at `issuing` after `spare_put` leaves no file at `gen_new` and the spare `held` with its file;
+- a spare moved out of `claimed` under a running take (through `spare-store`'s own write) makes the run fail `spare_moved`, with no generation row and no file at `gen_new`;
+- a run failing at step 5 with the verifier unreachable ends with `gen_new` `failed` and no file at it, the spare `held` with its file, and no master asked; a crash after `failSpareGen`'s transaction is finished by the resumed rollback; a run failing at step 6 after one push intent keeps the spare `taken` and `gen_new` `grace`;
+- a run that ends with its spare still `claimed` while `gen_new` has a row (a fixture) has the spare made `taken`, never `held`;
+- `use_spare` on a pending paste task starts the run;
+- the stored generation has a null platform key id, and step 10 on Anthropic calls the retirer, on Stripe sends `owner_ends`;
+- a second held spare's value is in no push body, delivery and lend answer during a pool rotation of its key;
+- the taken spare's file stays until promote and is then deleted, and `keys.expires_at` takes the spare's;
+- a value equal to the current generation's is `dead` `duplicate`;
+- `start` without a value for a paste-source key and another origin is still `no_issuer`.
+
+**`KBOX-72` Spare control on Anthropic; Stripe spares are always live.** Source: the owner's words ("setting the old ones to inactive"), the Admin API facts above; decided here. The port `SpareControl` (`src/ports/issuer.ts`, a separate interface beside `Retirer`) is an optional entry member `spares`. Only Anthropic declares it, in `src/platforms/anthropic/spares.ts`. No member throws:
+- `listAll(master) → {complete, keys: [{id, name, status, hint, expiresAt}]}`, one reader with `keys.ts`; any failure, an unparsable body included, gives `complete: false`;
+- `setStatus(id, to: 'active' | 'inactive', master) → 'done' | 'absent' | 'refused' | 'master_refused' | 'unreachable'`. The adapter maps the HTTP status alone and never reads the body of an update answer, and it does not use the shared `failureOf` (which folds every status but 401 and 403 into one error): 200 `done`, whatever the body, because every `done` is followed by a verifier check (`KBOX-71` (e), settle step 3); 404 `absent`; 400, 409 and 422 `refused`; 401 and 403 `master_refused`; a master that cannot be a header (`call` answers `undefined` and makes no call, `src/platforms/anthropic/call.ts:21-25`) `master_refused`; 429, any 5xx, any other status, and every throw of `call` (`AnthropicError` `unreachable` or `http_error`, caught in the adapter) `unreachable`. An unknown answer never kills a spare;
+- `bindsWith: readonly ProbeId[]`, the probes that must be proven for the box to bind a spare (`KBOX-69` step 6 and the rebind of `KBOX-73`): `anthropic.key-formats`, `anthropic.key-list-status-filter` and `anthropic.key-expires-at`;
+- `holdsInactive: readonly ProbeId[]`, the probes that must be proven for the box to keep spares inactive: the three of `bindsWith` plus `anthropic.key-reactivate`, `anthropic.key-inactive-refused` and `anthropic.key-retire-statuses` (six in all).
+
+A pool needs a verifier that applies to the key (`no_verifier`, `KBOX-69`). The registry check does not read an entry's verifier; `verifierFor` is the only reader.
+
+**Probes** (`KBOX-42`; until each is run against the real platform and removed from `unverified.json`, it is UNVERIFIED). They need the owner: a real Admin API key and throwaway keys made in the Console. The code of this rule is built and shipped with all six UNVERIFIED, so it ships off.
+- `anthropic.key-reactivate` (new): `POST …/api_keys/{id}` with `status` `inactive`, then `active`, both answer 200. The reactivated key then authenticates on `GET /v1/models`; the delay until it does is measured. `active` sent to a key that is already active answers 200, and `inactive` sent to one already inactive answers 200. The list shows `inactive` in between.
+- `anthropic.key-inactive-refused` (new): an `inactive` key is refused by `GET /v1/models`, and the probe records the status code. Without this, an inactive spare protects nothing.
+- `anthropic.key-expires-at` (new): the list's `expires_at` is null for a key made with no expiry and RFC 3339 otherwise, and the key's status becomes `expired` after that time.
+- Existing, re-run: `anthropic.key-formats` (the hint shape, which binding uses), `anthropic.key-list-status-filter` (the list path and paging) and `anthropic.key-retire-statuses` (`inactive` is settable).
+
+**Binding (P0).** A spare is bound only when none of `bindsWith` is UNVERIFIED (`KBOX-69` step 6). While any is, every Anthropic spare is unbound, so no status call, listing verdict or box ender ever targets a spare. Spares pasted while any is UNVERIFIED are bound later by the daily check's rebind (`KBOX-73`), so the first batch is not left live for good.
+
+**The exact precondition for making a spare inactive.** All four must hold:
+- (P1) the entry declares `spares` and its `unverified` list names none of `holdsInactive`;
+- (P2) the spare is `held` and bound, and its `platform_state` is `active`, or `unknown` with `changed_at` at least `SETTLE_RETRY_MS = 1 hour` ago;
+- (P3) the key has a unique `KBOX-57` master now;
+- (P4) the spare's binding passed the two-way check (`KBOX-69` step 6, or the rebind).
+
+**The settle job** is one background job, never part of the paste request and never in front of another job. The tick (which stays synchronous) and a submit that held a value only start it; one already running is joined, not doubled, as the proof watch's job is. Its waits go through the scheduler port, so `FakeClock` drives them. For each spare meeting P1 to P4:
+1. Move the spare `held` to `settling` (compare-and-set; if it is no longer `held`, skip it), and write `platform_state` `unknown`.
+2. Call `setStatus(id, 'inactive')`:
+   - `done`: go to step 3;
+   - `absent`: the spare becomes `dead` `absent`;
+   - `refused`: `platform_state` goes back to `active`, and the spare returns to `held` live (audit outcome `refused`);
+   - `master_refused` or `unreachable`: the spare returns to `held` with `platform_state` `unknown`, and P2 lets a later job try again after `SETTLE_RETRY_MS`.
+3. Ask the verifier, up to 3 times 10 s apart, until it says `rejected`. Then write `inactive` and return the spare to `held` (both compare-and-set on `settling`).
+4. If it still says `ok`, the binding was wrong: the id set inactive belongs to a key that may be in use. The box calls `setStatus(id, 'active')` at once and records the answer. It clears `platform_key_id` by a compare-and-set on the id itself (`platform_key_id = id`), not on the status, so the clear lands on a `held`, `settling` or `dead` row alike, and a deletion's ender then takes the owner path for that spare. It writes `active` and returns the spare to `held` (compare-and-set on `settling`), audits `spare.unbound`, and sends one `box.notice` `spare_bind_undone`. The key that was set inactive by mistake was off for at most about 30 s.
+
+Steps 3 and 4 run whatever the row's status is by then (a deletion's open may have made it `dead`), because they check and undo a change the box made at the platform; only their status writes are compare-and-set (`KBOX-68`). While a spare is `settling`, no take can claim it, and the daily check and the deletion's open act on it only through their own compare-and-set.
+
+**Under each probe outcome:**
+
+| Outcome | What the box does |
+|---|---|
+| All six proven | Inactive storage is on, and spares go `inactive` within one tick of the paste or of their rebind. |
+| `bindsWith` proven, any other still UNVERIFIED | Spares are bound (at paste or by the rebind) and held live. The daily check reads their state from the listing. |
+| Any of `bindsWith` still UNVERIFIED (today) | Spares are unbound and held live. No status call is made on any spare. |
+| `key-reactivate` shows inactive to active refused, or `key-inactive-refused` shows an inactive key still works | The adapter unit removes `holdsInactive` and writes the result into `docs/probes/anthropic.md`. Inactive storage is never on. |
+| Reactivation needs longer than 30 s | `ACTIVATION_SETTLE_MS` and `TRIES` are set from the measured delay, citing the probe. |
+| A probe goes back to UNVERIFIED after spares were made inactive (an update re-lists it) | No new inactivation. Spares that are already inactive are still activated when used (`KBOX-71` (c)), because that is the only way to use them. |
+
+The box never sets `archived`. Whether `archived` is final is not needed, and it stays unasked.
+
+**Stripe** declares no `spares`. Its spares are unbound, live and `platform_state` `active` from paste to use. Its old keys and its spares at deletion are ended by the owner (`owner_ends`, `KBOX-62` push A). A spare made with the Dashboard's "Rotate key" would put an expiry on the key in use; the paste page warns against this (`KBOX-69` words).
+
+Test (`test/spare-control.test.ts` for the port and adapter, `test/spare-inactive.test.ts` for the job, new files; the fake `test/fakes/anthropic-keys-admin.ts`):
+- the adapter maps 200 (also with an unparsable body), 404, 400, 409, 422, 401, 403, 429, 500, a 418, a master that cannot be a header (no request made), and each throw of `call` (transport failure, timeout) to the stated outcomes, and never throws; `listAll` gives `complete: false` on each failure and on an unparsable body;
+- the fake passes the same port contract as the adapter;
+- for each row of the outcome table, a fixture `unverified` list gives the stated behaviour;
+- P2, P3 and P4 each failing leaves the spare live; an `unknown` spare is tried again only after `SETTLE_RETRY_MS`;
+- the settle job's transitions for each answer, including `unknown` after `unreachable` and the later retry;
+- a take started while a spare is `settling` takes another spare or fails `pool_exhausted`, and never the settling one; a deletion's open during settling leaves it `dead` `key_deleting`, and the job's later status write changes nothing;
+- a deletion's open during settling, with a verifier that still accepts after inactivation: `setStatus(id, 'active')` is still called, and the dead row's `platform_key_id` is cleared, so the deletion's ender takes the owner path;
+- the job is not doubled when a status call never answers, and the tick returns at once;
+- a verifier that still accepts after inactivation reactivates the id, unbinds the spare and sends one notice;
+- the re-ask after activation (rejected twice, then ok, is taken);
+- the paste request makes no status call;
+- Stripe has no `spares`, and a Stripe spare is never a target of a status call.
+
+**`KBOX-73` Upkeep: low water, expiry, the daily check and the sweep.** Source: decided here; `KBOX-52`, `KBOX-51`.
+
+**Low water.** A key **has a pool** once it has ever had a `key_spares` row, and while it is `admin`, paste-source and not being deleted. At each tick, for such a key, the box counts the spares in `held` or `settling` that will still be usable at the key's next due date (`KBOX-52`, unstaggered). When that count is below `LOW_WATER = 2`, and no `add_spares` task of the key is pending, and the latest box-opened `add_spares` task of the key was opened more than `LOW_WATER_GAP = 30 days` ago (or never), the box opens one. It is box-originated, with one push per slot (`KBOX-7`). This is at most one ask per key per 30 days, and it adds no notice. A pending `add_spares` task of the key, whoever opened it, stands for the ask, and the box does not take it over. This amends `KBOX-7`'s box takeover for this one kind: the pending task is the same action on the same page, so a takeover would only send the owner a second push for it. A spare that will have expired by its turn counts as not usable. On Anthropic, the owner is advised to make spares with no expiry.
+
+**The daily pool check** runs after each daily reconcile as its own background job, never in front of another, like the proof watch (`KBOX-51`). It is not doubled while one is still running. For each key that has a pool:
+- **Bound spares, on an entry with `spares` and a unique master.** One `listAll` per platform per sweep, and only a complete listing counts. For each bound `held` or `dead` spare (a `settling` or `claimed` one is skipped), every write a compare-and-set on the status read:
+  - `expires_at` is refreshed.
+  - Listed `expired`, `archived`, or absent from the listing: the spare becomes `dead` with that code (`absent` for missing).
+  - Recorded `unknown`: `platform_state` becomes the listed state (`active` or `inactive`). Then the rules below apply to what is recorded.
+  - Listed `active` while recorded `inactive`: the box sets it `inactive` again through the settle job's steps (audit `spare.state_set` with `outside: true`) and sends one `box.notice` `spare_switched_on` per sweep.
+  - Listed `inactive` while recorded `active`: `platform_state` becomes `inactive` when P1 holds (it will be activated at use). Otherwise the spare becomes `dead` `inactive_outside`.
+- **Rebind**, on an entry with `spares` whose `bindsWith` ids are all proven, with a unique master and the same complete listing. Each `held` unbound spare goes through `KBOX-69` step 6's matching and two-way check, its value read through the vault at its spare ref. With exactly one match that passes, the spare is bound by a compare-and-set on `held` with `platform_key_id` null: `platform_key_id` and `expires_at` are recorded, and `spare.bound` is audited. A `kbox_` name, no match, two matches, a failed reverse check, or a refusal by the unique live-id index leave it unbound and unchanged. A short expiry binds it, and the usable test then skips it. From the next sweep it is handled as a bound spare, and the settle job may make it inactive (P1 to P4).
+- **Live spares that are unbound, or on an entry without inactive storage** (Stripe included). Each `held` one is verified with the key's verifier. `rejected` makes it `dead` `verifier_rejected`; `unreachable` changes nothing. At most one `box.notice` `spare_dead` per sweep.
+
+**The tick's sweep** (idempotent, each part in its own `scheduled` guard):
+- release the claimed spares of ended runs (`KBOX-71`);
+- delete the files of cleaned `taken` spares and write `keys.expires_at` (`KBOX-71`);
+- start the `KBOX-72` settle job;
+- mark a `held` or `claimed` row with no file `dead` `lost`, with one `box.notice` `spare_lost` per sweep. The key may be live at the platform; the owner ends it;
+- delete the file of a `proven` row that still has one (a crash between the proof's transaction and its delete);
+- mark a row whose key no longer exists (left by the erase of the release before, `KBOX-68`) `dead` `key_gone` unless it is `dead` or `proven` already, with one `box.notice` `spare_key_gone` per sweep that marks any. Its file is kept and the relay scanner watches it. The proof watch cannot settle it, because the key's location and hint were erased with the key, so it stays held. The owner ends the platform key by hand.
+
+**Proof.** The proof watch (`KBOX-51`) settles every `dead` spare of an existing key that still has a file, as it settles a `grace` generation:
+- it ends the spare again where the box can (a bound spare on an entry with `spares` is set `inactive`; answers are dropped);
+- then it asks `KBOX-62`'s proven evidence (the verifier while the file exists, or the lister by the spare's platform key id), twice and at least 60 s apart;
+- dead both times gives, in one transaction, `proven`; then the file is deleted and `spare.proven` is audited.
+
+No entry declares revoked evidence today, so dead spares stay held and watched by the relay scanner. This is the same named residual as `grace` generations.
+
+Test (`test/spare-upkeep.test.ts`, new file; `FakeClock`):
+- low water opens exactly one task, a second tick opens none, and none opens within 30 days after the first or while any `add_spares` task of the key is pending, agent-opened included;
+- a spare expiring before the next due date does not count;
+- a key that never had a spare is never asked;
+- the daily check with a complete listing marks `expired`, `archived` and `absent`, refreshes `expires_at`, settles a recorded `unknown` from the listing, re-inactivates a spare switched on outside the box with one notice, and handles inactive-outside under P1 and without it;
+- the daily check skips a `settling` and a `claimed` spare, and a spare claimed between the listing and the write is not changed;
+- an incomplete listing changes nothing;
+- the rebind binds an unbound held spare once the `bindsWith` ids are proven (one match, two-way unique), and the next settle job may make it inactive; a `kbox_` name, two matches and a reverse match leave it unbound; while any `bindsWith` id is UNVERIFIED no listing call is made for it;
+- a Stripe spare that the verifier rejects becomes `dead` with one notice per sweep, and `unreachable` changes nothing;
+- the check is not doubled when a listing never answers, and the next reconcile stays on time;
+- a row with no file becomes `dead` `lost` with one notice;
+- a `proven` row that still has a file has its file deleted by the next sweep;
+- a row whose key row was deleted (the earlier release's erase) becomes `dead` `key_gone` with one notice, its file stays, and the relay scanner still withholds its value;
+- with no declared evidence a dead spare is never proven (30 days of sweeps), and with a fixture entry whose evidence is proven it is proven after two verdicts 60 s apart and its file deleted.
+
+**`KBOX-74` Spares end with their key.** Source: S-816 (`KBOX-62`); decided here.
+
+**Deletion.** A key's spares that are not `proven` and have a file count as **live values** of a deletion (`KBOX-62`), alongside its `current` and `grace` generations:
+- **The check** adds: every such spare has a proof path (`cannot_confirm` otherwise). For a spare, that means proven verifier evidence while its file exists, or proven lister evidence while it is bound. Today every real platform still answers `cannot_confirm`.
+- **The open** expires the key's pending `add_spares` task (`KBOX-69`), and its transaction (`killSparesIn` inside `DeletionStore.open`, `KBOX-68`) sets every `held`, `settling` or `claimed` spare `dead` `key_deleting`. A settle job that held one then finds its status writes change nothing (`KBOX-68`). No take can hold one: a deletion cannot open while a run of the key is active (`src/shell/meta-schema.ts:32`).
+- **Order:** spares are ended and proven in the first batch, together with the `grace` generations and before the `current` one. The deletion step passes the batch's spare `seq`s to `retireBatch`, whose transaction proves them (`proveSparesIn`); their files are deleted after it commits, and a crash between is finished by the sweep (`KBOX-73`).
+- **Ender:** a bound spare on an entry with `spares` is ended by the box (`setStatus` `inactive`): `done` and `absent` count as ended; `refused`, `master_refused` and `unreachable` are tried again on the deletion's own backoff. Every other spare is ended by the owner, which takes the push-A path once, as `notified` already does. `enderOf` is not used for spares.
+- **The erase** deletes every spare file, both by row and by listing `spares/<keyref>`, before its transaction, and deletes the key's `key_spares` rows through its loop over `ERASED_TABLES` (which gains `key_spares`, placed before `keys`). The structural erase-list test already catches a table that is left out.
+- **An abandoned deletion** (`src/shell/key-delete.ts:176-183`: the run ended under the release before and the key is still stored) leaves its spares `dead` `key_deleting`. They are not revived: the deletion may already have ended some, by the box or on the owner's push A, and the box cannot tell which. They stay watched, the proof watch settles them like any dead spare, and low water asks for new ones once the key has no deletion.
+- **Words:** the deletion page adds "It has <n> spare keys; they are ended too." when n > 0.
+
+**Reconcile is unchanged.** It reads only listed names that start `kbox_` (`src/shell/reconcile.ts:90`). A bound spare never has one (`reserved_name`, `KBOX-69` step 6, and the rebind leaves such a spare unbound). An unbound spare that the owner named so is unknown to the box: it raises at most one `orphan_key` notice (`reconcile.ts:92-93`) and is never revoked, because revoking needs a run whose intent name it carries. The paste page tells the owner not to use the prefix.
+
+**Demote.** A demoted key keeps its spares, held and watched by the relay scanner. A pool serves only `admin` keys, so the box neither takes them nor asks for more until the key is `admin` again. There is no new demote check.
+
+**Stolen box.** `docs/setup-checklist.md`'s runbook "If the box is stolen" adds one sentence under "keys first": "Spare keys are keys: on Anthropic archive every key the box held, inactive ones included; on Stripe expire every restricted key you made as a spare."
+
+Test (`test/spare-delete.test.ts`, `test/checklist-spares.test.ts`, new files; `delete-world`; spares are inserted through `spare-store`'s own writes, so this unit needs no paste):
+- a key with a held, a dead and a taken-not-cleaned spare: the check answers `cannot_confirm` without proven evidence, and with a fixture whose evidence is proven it is accepted;
+- the open transaction kills the held, settling and claimed spares, and an open refused `run_exists` kills none;
+- bound spares get one `inactive` call each, `refused` and `unreachable` are tried again on the backoff, and unbound ones put the deletion on the owner path with one push A;
+- `retireBatch` with spare `seq`s proves them in the same transaction as the generations, and with none it behaves as before;
+- the erase leaves no `key_spares` row and no file under `spares/<keyref>`, including a file with no row, and gives `seq` 1 on re-add;
+- an abandoned deletion leaves the spares `dead` and watched, and low water asks again once the ledger is closed;
+- negative control (no code is written for it): an unbound held spare named `kbox_…` gives one `orphan_key` notice and no revoke call;
+- the page line for n = 0 and n = 2;
+- the checklist sentence.
+
+**Amendments, each also marked "Amended in revision 6" at the rule's own place.**
+
+| Rule | The change |
+|---|---|
+| `KBOX-4` | The vault also holds spare values at `spares/<keyref>/<seq>` (`KBOX-68`); the `Vault` port is unchanged; no platform may be called `spares`. |
+| `KBOX-7` | Slot `add_spares`: the key as subject. The `add_spares` paste task is the approval of adding spares to one key, one per slot, 14 days, one push per slot. One signed submit may import up to `SPARES_PER_SUBMIT` admin values of that one key (`KBOX-69`; 1 if the owner refuses). The box does not take over a pending `add_spares` task, whoever opened it (`KBOX-73`). A pool rotation is still one approval per rotation. Nothing here removes an approval. |
+| `KBOX-8` | The words of `KBOX-69`, `KBOX-71` and `KBOX-74`, pinned in `src/pure/words.ts`. |
+| `KBOX-12` | Two new submit bodies: `{values, proof}` for an `add_spares` task (`KBOX-69`: several submits per task, `finished`, the whole-submit refusals `not_found` and `key_deleting`, one `approval.decided` event per task), and `{use_spare: true, proof}` for a `rotate_key` task whose key has a usable spare (`KBOX-71`). The `{value, proof, verify_hint?}` body and its checks are unchanged. |
+| `KBOX-14` | The scanner's held set includes every spare file, whether or not its key still exists (`KBOX-70`). |
+| `KBOX-17` | A run of origin `spare` that rolls back with no receipt row (nothing was pushed) makes `gen_new` `failed`, returns the spare to `held` in the same transaction, and deletes the generation's file, instead of keeping the generation `grace` (`KBOX-71`). With any receipt the rollback is unchanged. |
+| `KBOX-30` | `GET /api/meta` key items gain `spares: {held, inactive, usable_at_next_due, dead, low}` (numbers and one boolean), **present only on a key that has ever had a spare**, so every existing snapshot is unchanged. |
+| `KBOX-31` | No new event kind. New `box.notice` codes and texts (added to the closed text list): `spare_dead` "spare key stopped working", `spare_lost` "spare key not kept", `spare_switched_on` "spare key switched on outside the box", `spare_bind_undone` "spare key could not be told apart", `spare_key_gone` "spare key of an erased key". `rotation.failed` gains the reason codes `pool_exhausted`, `spare_unreachable`, `master_refused`, `spares_failing` and `spare_moved`. |
+| `KBOX-33` | Contents gain a spare only while it is `taken` and its file exists, labelled as `KBOX-70` says; held, settling, claimed and dead spares are not listed. The format, the header and the identity rule are unchanged. |
+| `KBOX-34` | New route `POST /api/spares {keyref}` → `202 {paste_task_id}` (`KBOX-69`). `POST /api/rotations` for a key whose source is `spare` answers `202 {approval_id}`. |
+| `KBOX-40` | The Anthropic entry declares `spares` (`KBOX-72`) and `valueIsMaster` (the admin prefix). Stripe declares neither. Three new UNVERIFIED ids join Anthropic's `unverified.json`, with three STILL UNVERIFIED rows in `docs/probes/anthropic.md` in the same commit. |
+| `KBOX-48` | The stolen-box runbook sentence of `KBOX-74`. |
+| `KBOX-50` | Closed detail schemas, with the keyref as the row's ref: `spares.pasted {paste_id, held: integer, refused: integer}`; `spare.state_set {seq: integer, to: active\|inactive, outcome: done\|absent\|refused\|master_refused\|unreachable, outside: boolean}`; `spare.taken {seq: integer, gen: integer, run_id}`; `spare.dead {seq: integer, code}`; `spare.bound {seq: integer}`; `spare.unbound {seq: integer}`; `spare.proven {seq: integer}`. `rotation.started`'s `origin` gains `spare`. |
+| `KBOX-51` | Step 3 for origin `spare` is `KBOX-71`'s. `RunOrigin` gains `spare`. The crash rule: `resume` launches a run of origin `spare` at `issuing` with nothing stored, `retake` launches it as it is (never abandoned, never restarted with origin `reconcile`), and `mayGoAgain` answers true for it without a listing (`KBOX-71`, "Crash recovery"). A generation taken from a spare has platform key id null. A spare run that rolls back before any push returns its spare (`KBOX-71`, the `KBOX-17` row). The proof watch also settles dead spares (`KBOX-73`). |
+| `KBOX-52` | `openRequest` follows `rotationSourceOf` (`KBOX-71`). `requestWaits` no longer follows the source: either the approval wait or the paste wait holds the slot (`KBOX-71`). A run failed `pool_exhausted` is a failure like any other: its paste task waits the 24 h. The tick also runs the low-water ask and the sweep (`KBOX-73`). |
+| `KBOX-53` | The closed list gains a 17th kind, `add_spares {kind, keyref}`, which is paste-only (`PASTE_ONLY_KINDS`; not in `PROPOSAL_ROUTE_KINDS`; no wired executor). |
+| `KBOX-56` | Migration 4 of `meta.db` creates `key_spares` (with no `REFERENCES`) and its two indexes (`KBOX-68`). |
+| `KBOX-60` | F3: `add_spares` never has an approval row; F3's per-kind table lists it among the kinds with no approval row. |
+| `KBOX-62` | Spares are live values of a deletion: check, open (which also expires a pending `add_spares` task and kills the live spares in its transaction), first batch (proven in `retireBatch`'s transaction), ender, erase, the abandoned case and the page line (`KBOX-74`). The sentence "a 16th `KBOX-53` kind is a later capability" now reads "a further `KBOX-53` kind is a later capability" (there are 17). |
+
+**Stated limits** (not rules):
+- **A live spare is a working key.** It sits in the box for months: always on Stripe, and on Anthropic until the probes pass. Rotation still limits how long a value is exposed in destinations and to agents, but it no longer limits the age of a value at the platform. An inactive Anthropic spare is useless without the admin key, which the box also holds. So inactive storage protects against a spare leaking outside the box (a clipboard, a screen), not against a compromised box.
+- **Devbox does not look for a spare until it is taken.** The share file lists a spare only while it is being rotated in (`KBOX-70`, owner decision 7). A spare copied out of the box's reach before its use (a clipboard, a screen) and then pasted into agent work is caught only by the box's relay scanner until it is taken.
+- **The box cannot read a spare's rights.** It sees neither an Anthropic key's workspace nor a Stripe key's permissions or access policy. A spare made with other rights passes verification (a Stripe 403 counts as live) and is pushed. The same is true of a paste today.
+- **Stripe still needs the Dashboard.** Each pool rotation on Stripe still needs the owner to expire the old key there. The pool saves making and pasting the key, not ending the old one.
+- **Dead spares stay watched.** They stay held and watched by the relay scanner until proven, which today means never: one file each in the box and their forms in the relay's held set, bounded by the spares ever pasted for keys that still exist. They are not in the share file, so they cost devbox nothing.
+- **A rotation that fails after a push uses up its spare.** A run that fails once a push was intended keeps its spare `taken`, because the value may have reached a destination; the next try takes another. A run that fails before any push returns its spare (`KBOX-71`). Repeated failures after a push drain the pool by at most one spare per failed run, at most one run per 24 h (`KBOX-52`), each with a failure notice, and low water asks for more.
+- **Rolling back to the release before (`KBOX-6`).** The earlier release ignores `key_spares` and `spares/`. While it runs, held spares are not watched, and its scheduler opens paste tasks as today. A run of origin `spare` left at `issuing` with nothing stored is abandoned by its reconcile: `retake` calls `start` without a value, which throws `no_issuer`; reconcile records one `reconcile_failed`, the key shows `rotating` until that release's next tick opens a paste task for it, and the old key stays current. A spare run past `issuing` finishes as a pasted run (a failure before any push then keeps its generation `grace`, and after the re-update the sweep deletes the taken spare's file). A spare the newer release had claimed is released, and one it had just activated is set inactive again, by the first sweeps after the re-update. A key that release deletes keeps its spare rows and files (no `REFERENCES`, so its erase succeeds); after the re-update they become `dead` `key_gone`, stay watched by the relay scanner, and must be ended by the owner.
+- **Binding by hint.** It runs only once its three probes are proven, at paste or at the daily rebind. It can then only go wrong if both two-way uniqueness and the post-inactivation check fail. Even then, the key set inactive by mistake is off for about 30 s before the box switches it back on.
+
+**Build units of this revision.** Each lands when its own gate passes, and main is never red. `retire-rev6-pins` is one unit with two commits: commit A lands in the same merge as `spare-store` (migration 4 turns its pins red), and commit B lands in the same merge as `spare-paste` (the 17th kind turns its pins red). Every brief carries the line "If a pre-existing test conflicts with your task, leave it red and state the conflict — do not modify the test." and names its narrowest command, `runq run --why "<why>" -- node --test <the unit's new test files>`. Test support: `delete-world` builds the box through the production `openRotation` (`test/support/delete-world.ts:210`) and reaches the spare store with no change. Two worlds hand-build their deps and each gain one optional member, with every existing caller's result unchanged: `rotationWorld` builds the orchestrator's deps itself (`test/support/rotation-world.ts:273-297`), so `spare-take` adds an optional `SpareTaker` built over the world's own `meta.db`; `lendWorld` builds `LendCoreDeps` itself (`test/support/lend-world.ts:65-79`), so `spare-watch` adds an optional `spares` option, passed through as `generations` is. A unit that finds another support file under `test/support/` cannot reach what it needs may add one optional member there on the same terms, and names that file in its report. It never edits a test.
+
+| Unit | Rules | Needs | Notes |
+|---|---|---|---|
+| `spec-rev6` | (this section; `docs/spec.md` only, with the "Amended in revision 6" markers) | none | docs only |
+| `retire-rev6-pins` | (S-795 retirement; no rule) | `spec-rev6` | The only unit that edits pre-existing tests, reviewed by the stronger reviewer, naming each pin. **Commit A** (with `spare-store`): `test/migrations.test.ts:269` (`versionOf(db)` equal to 3: becomes `NEWEST_META`) and `:270` (`NEWEST_META` equal to 3: removed, its pin moves to the new `test/migrations-v4.test.ts` as 4); `test/meta-db.test.ts:132` (the exact table list gains `key_spares`). **Commit B** (with `spare-paste`): `test/key-executors.test.ts:383` (the fixture table covers exactly `ACTION_KINDS`) and `:388-407` (one interrupted approval row per kind, and the notice count `ACTION_KINDS.length - RESUME_THEMSELVES.length`): both iterate the kinds that can have an approval row, `ACTION_KINDS` without `PASTE_ONLY_KINDS`; `test/words.test.ts:51` (the words table equals `ACTION_KINDS`) gains an `add_spares` row with its words. Checked and **not** edited: `test/arch/retire-writers.ts:17-18` (avoided: the spare status is `proven`, never the literal `status = 'retired'`); `test/arch/verifier-reads.ts:14` (avoided: no new reader of `verifier`, all through `verifierFor`); `test/unverified-probes.test.ts:19-24` (kept green by adding the report rows in the same commit as the ids, `spare-control`); `test/delete-key.test.ts:554` (stays green when `key_spares` joins `ERASED_TABLES` in the same commit); `test/events.test.ts:173` (no new event kind); `test/migrations.test.ts:125` (an includes list, not exact); `test/arch/migrations.ts:9-12` (`CREATE TABLE` and `CREATE INDEX` are additive). The builder lists any further pin found red and stops, without editing it. |
+| `spare-store` | `KBOX-68` (and the `KBOX-4`, `KBOX-56` amendments) | `retire-rev6-pins` A | `worker-routine`, effort medium. Adds `key_spares` to `ERASED_TABLES` before `keys`, the four in-transaction writers of `KBOX-68`'s table (tested here, wired by later units), and the start-up return of `settling` rows. |
+| `spare-control` | `KBOX-72`'s port and adapter half (`SpareControl`, its closed outcomes, `bindsWith`, `holdsInactive`); `valueIsMaster`; `RunOrigin` and the `rotation.started` origin `spare` (`KBOX-40`, `KBOX-50`, `KBOX-51`); the revision's closed vocabulary (`KBOX-31`, `KBOX-50`) | `spare-store` | `worker-routine`, effort high. The port in `src/ports/issuer.ts`; the optional members on the entry type; `src/platforms/anthropic/spares.ts` and Anthropic's `valueIsMaster`; the fake `test/fakes/anthropic-keys-admin.ts` (list and update, every outcome), checked by the same port contract as the adapter; the three new ids in `unverified.json` with three STILL UNVERIFIED rows in `docs/probes/anthropic.md` in one commit. It also adds, so every later unit finds them: the five `box.notice` codes and texts (`BOX_NOTICE_TEXTS`, `src/pure/schemas.ts:153`), the five `rotation.failed` reason codes, and the seven closed audit schemas of the `KBOX-50` row. First act: check whether any reader of the earlier release parses stored audit details back through their schemas (`src/shell/audit.ts`); if one does, a row with origin `spare` would be refused by it on a rollback, and the unit stops and reports. |
+| `spare-watch` | `KBOX-70` (`KBOX-14`, `KBOX-33`) | `spare-store` | `worker-routine`, effort high. Adds the optional `spares` member of `LendCoreDeps` and of `lendWorld`, the core's wiring of it, and the optional taken-spares member of `MetaShareSourceDeps`. Risk: a held value unwatched, or a share identity twice. |
+| `spare-delete` | `KBOX-74` (`KBOX-62`, `KBOX-48`) | `spare-control` | `worker-routine`, effort high. Wires `killSparesIn` into `DeletionStore.open` and `proveSparesIn` into `retireBatch` (optional `seq` list). Lands before `spare-paste`, so no spare can be held by a box whose deletion would leave it. The `add_spares` expiry at the open and the submit refusals are built with the kind, in `spare-paste`. |
+| `spare-paste` | `KBOX-69` (`KBOX-7`, `KBOX-8`, `KBOX-12`, `KBOX-34`, `KBOX-50`, `KBOX-53`, `KBOX-60`, and `KBOX-62`'s `expireNaming`) | `spare-watch`, `spare-delete`, `spare-control`; lands with `retire-rev6-pins` B | `worker-complex`. Opus because a flaw in the paste binding or the per-value checks stores an unchecked value, or binds a spare to a key in use. It starts no settle job: that job is built later, in `spare-inactive`. |
+| `spare-take` | `KBOX-71` (`KBOX-51` step 3 and crash rule, `KBOX-17`, `KBOX-52`, `KBOX-31`), with the sweep's release and cleanup parts | `spare-paste` | `worker-complex`. Opus because the crash recovery changes `resume`, `retake` and `mayGoAgain` for every run, and a slip either strands a spare run or lets a non-spare run skip its orphan proof. Adds `RotationStore.putSpareGen` and `failSpareGen`, the rollback's return before any push, and the optional `SpareTaker` member of the orchestrator's deps (wired in `openRotation`) and of `rotationWorld`. |
+| `spare-inactive` | `KBOX-72`'s settle job, P0 to P4 and the outcome table | `spare-take` | `worker-routine`, effort high. Builds the settle job and wires both of its starters: the tick's sweep part, and the call after a submit that held a value (one call added to `spare-paste`'s handler). Built and tested against the fake with fixture `unverified` lists; the real entry ships with all six ids UNVERIFIED, so inactive storage and binding are off. |
+| `spare-upkeep` | `KBOX-73` (`KBOX-30`), with the rebind and the sweep's `proven`-file part | `spare-inactive` | `worker-routine`, effort high. |
+| `probe-rev6` | `KBOX-42` for `KBOX-72`'s six ids | `spare-inactive`; the owner present | Not a headless unit. The owner runs the probe script with a real Admin API key and throwaway keys; the results go into `docs/probes/anthropic.md` and each proven id leaves `unverified.json` in the same commit. Until then the box runs on the safe default above. |
+
+No build unit edits a pre-existing test other than `retire-rev6-pins`. Every new test goes in a new file, and new fakes go in new files under `test/fakes/`. Mission control's amendments are its own spec.
+
+---
+
 ## In plain words
 
 The key box is a small computer of its own, the owner's Raspberry Pi at home, reached only over the owner's Tailscale network, that holds the keys which could do real damage: the admin keys and the keys that make
@@ -241,6 +675,8 @@ generation, mode 0600 in a 0700 directory owned by `keybox`, written by temp fil
 canary reaches no surface; a crash injected between write and rename leaves a readable vault; a canary in a create response that fails to parse is absent
 everywhere; the Vercel redeployer's `ready` works in a new process from the `DeployRef` and the master alone.
 
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-4`.
+
 **`KBOX-5` The metadata database never holds a value, by construction.** Source: design §1.2. Values live only under the vault directory. The metadata
 database (`meta.db`: keys, classes, grants, destinations, schedules, rotation state, approvals, coverage, machine token hashes) is exported in full through
 the machine API. A second database file (`private.db`) holds Web Push subscriptions, the setup phrase and approver credentials and is **never exported**; no
@@ -250,6 +686,8 @@ other response. `node:sqlite` in the pinned Node LTS is checked first; if unusab
 port, and the report says so.
 
 **`KBOX-56` Schema versions.** `meta.db` and `private.db` each carry a schema version in `PRAGMA user_version`; the schema of release 1 is version 0, and every table it creates is still created by its release-1 `CREATE TABLE IF NOT EXISTS` text, never edited. Opening a file runs all of that file's version-0 statements in one place (`openMetaDatabase`: the kernel's, the rotation store's and the paste tasks', so those tables exist whether or not rotation is opened; `openPrivateDatabase`: its own), and then, before any other read, the pending migrations from an ordered list per file (`src/shell/migrations.ts`; entry `i` brings the file from version `i` to `i+1`). Each migration runs in one `BEGIN IMMEDIATE` transaction that re-reads `user_version`, applies the migration and writes `user_version`, so a second process opening the file at once waits and finds it done, and a migration that fails leaves the file at its old version and core does not start (`schema_migration_failed`, audited by code only). **Migrations are additive only**: a new table, a new nullable column or a new index; never a dropped or renamed column, a changed `CHECK`, a new `NOT NULL` without a default, or a rewritten row. Reason: a failed update runs the previous release over the same files (`KBOX-6`), so the release before must keep working on a newer file; a file whose version is higher than the code knows is therefore opened as is, and only `schema_newer` is logged once at start. A release that needs a non-additive change needs a new rule first. Migration 1 of `meta.db` adds `rotation_keys.verify_hint TEXT` (`KBOX-40`). Migration 3 of `meta.db` creates `key_deletions` (`KBOX-62`). Test (`test/migrations.test.ts`, temp dirs): a `meta.db` and `private.db` written by the version-0 schema (the release-1 statements extracted from tag v1, kept as a fixture file of SQL text) migrate to the newest version with every row kept; a version-0 `meta.db` holding only the kernel tables (a release-1 box without a domain) reaches the newest version with the rotation and paste tables present; a new empty file reaches the newest version; `openCore` alone on a new directory has `rotation_keys.verify_hint`; core started without `KB_DOMAIN` on a version-0 file starts and serves `GET /api/meta`; opening twice runs each migration once; a migration that throws leaves `user_version` and the tables unchanged and core does not start; a file at a version above the newest opens and serves `GET /api/meta`; the code's version-0 statements equal the fixture's (whitespace aside), so a column added by editing a `CREATE` fails; an arch check refuses a migration statement containing `DROP`, `RENAME`, or `ALTER TABLE … ALTER`, and a `NOT NULL` column added without a `DEFAULT`.
+
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-56`.
 
 **`KBOX-10` Machine API token rules.** Source: design §2. Bearer tokens are 32 random bytes, base64url (43 characters), with the prefix `kbt_`. The box
 stores only `SHA-256(token)`. Any request carrying an `Origin` or `Cookie` header is refused with 403 `browser_call`, so no browser-driven call reaches the
@@ -290,6 +728,8 @@ Test (`test/control-read.test.ts`): the exact member set of each response is pin
 or relay-scope token is refused; a snapshot taken during a write is consistent with its `cursor` (replaying events after `cursor` on the snapshot gives the
 final state); the canary is absent.
 
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-30`.
+
 **`KBOX-31` Events and the long poll.** Source: design §1.1 (Notifier), §2, §6.3; shapes decided here. Events are append-only rows `{seq, at, kind, data}` in
 `meta.db`, `seq` a strictly increasing integer from 1. `GET /api/events?since=<seq>&epoch=<epoch>` (scope `control`; `epoch` optional) answers at once with the events after `since` if there are
 any; otherwise it holds the request for 25 seconds and then answers `{events:[], cursor:<since>}`; a response with events is `{events:[…], cursor:<last seq>}`.
@@ -316,6 +756,8 @@ Test (`test/events.test.ts`, `FakeClock`): the long poll returns on the first ev
 both see every event; `since` semantics (equal to head, older, greater than head, missing); a stale `epoch` gives 409 `epoch_changed` and a fresh snapshot shows the new epoch; kinds outside the table cannot be written (type and runtime
 check); a poll interrupted by server stop answers `unavailable`, not an empty batch (so "unreachable" is never read as "nothing happened"); the canary is absent.
 
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-31`.
+
 **`KBOX-43` The client address comes from one header.** Source: design §1.3 (client address). Both processes read the client address only from
 `X-KB-Client-Ip`, only from a connection on their unix socket, and ignore `X-Forwarded-For`, `X-Real-IP` and `Forwarded`. A missing or malformed header
 is `bad_request` on the machine API (tested in `kernel-store`) and 400 on the relay (tested in `relay`, where that process exists). The network used by "new network" checks is the /24 of an IPv4 address and the /48 of an
@@ -332,6 +774,8 @@ has `append` and read only; there is no update or delete path. A relay row (`KBO
 keyref, method, rule id, status, bytes. Test: appending 1,000 rows then flipping one byte of a stored row makes `verifyChain()` name the first bad `seq`;
 a deleted row is detected; `detail` objects with an unknown member are refused at the writer; the canary is absent; two concurrent appends get distinct
 sequence numbers and a valid chain.
+
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-50`.
 
 ### Unit `kernel-approve`: approvers, approvals, slots, phone pages, recovery and push
 
@@ -362,12 +806,16 @@ address) and demote (per key) each have one slot; a second token gets 409 and th
 slot and the squatter's pending assertion no longer applies; expiry at 14 days minus 1 ms and plus 1 ms; denial frees; no route accepts a list of actions; a
 canary in a requester reason is absent from push payloads.
 
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-7`.
+
 **`KBOX-8` The box writes the words.** Source: design §3. The action is stored as typed data when proposed. The page text is rendered by the box, in fixed
 sentences per action kind (`src/pure/words.ts`), from that data, never from text sent by mission control. A requester's reason appears separately as "Reason
 given by <machine>/<agent> (not checked)", plain text, no links. Every page names the requesting machine token. A page for a key without watch coverage
 says so in plain words. Test: a table test renders every action kind from fixtures and compares against the fixed sentences; a reason carrying markup, a link
 and a canary renders as inert text and the other sentences are unchanged; the page for each kind names the token label; the title of each kind (used by push
 and `meta`) is pinned.
+
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-8`.
 
 **`KBOX-9` The signature is bound to the exact action and to the approver device.** Source: design §3. `actionDigest = SHA-256` of the canonical action JSON,
 which is RFC 8785 (JCS) restricted to integers: sorted keys, UTF-8, no floats, no `null` (an absent member is omitted), no whitespace. Each page render gets
@@ -443,6 +891,8 @@ nothing on 500 and never blocks the approval queue; a payload never contains mor
 Test (`test/proposal-routes.test.ts`): each kind accepted with valid members and refused with each member wrong; the response shapes pinned by closed
 schema; the three enrol cases; a hash that is not 64 hex characters refused; `add_key`, `install_update` and `enrol` sent to `/api/proposals` refused; each member shape (`scope`, `destination`, `rules`) accepted and refused with each member wrong; every phone route refuses a bearer token and every state-changing one refuses the view cookie alone; the enrol status route reveals nothing beyond the status word; approver-add code
 refused after 10 minutes and on second use.
+
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-53`.
 
 ### Unit `update`: bundle intake, install over an approved base, the bootstrap, egress layers, idle watch
 
@@ -538,6 +988,8 @@ design §12 (deSEC authenticator app, TLS-ALPN-01 for a `dedyn.io` name, DNSSEC)
 
 **Amended in revision 5:** the bootstrap, checklist and runbooks are the Raspberry Pi ones (`KBOX-67`); the iptables part is retired. See "Revision 5 (Raspberry Pi and Tailscale)", Amendments and Retired.
 
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-48`.
+
 ### Unit `relay`: the relay process, the lend socket, forwarding, scanning and the egress gate
 
 **`KBOX-3` Master keys never reach the relay.** Source: design §1.2. kb-relay cannot read the vault. Core lends it a value over `/run/keybox-lend/lend.sock` (one request
@@ -601,6 +1053,8 @@ held value withheld in raw, base64 (three alignments), hex, percent, JSON and `\
 the allow-list plus the three forced ones; the cut stream sends no more bytes after the hit (a byte counter on the fake upstream's socket); the bytes sent to the caller before the cut never include a byte of the planted copy (the sent count is at most the copy's start offset), for a held value in each form, a `sk-` key, a JWT and a `client_secret` member, at every split of a seeded chunking; a decoy that starts like a credential and stops is released whole; **wrapped copies**: a held value in base64 wrapped at 64 and at 76 columns with CRLF, and with `\`-newline, planted at a random offset and split at every chunk boundary of a seeded chunking, never has a byte of the copy sent before the hit (the sent count is at most the copy's raw start offset; the hold-back is counted in stripped characters, so a raw-byte count of the same length would fail this test), and a wrapped `sk-` key likewise; a 10 MiB run of line breaks inside a JSON string keeps the held bytes below a constant that does not grow with the run (the test reads the scanner's held-byte high-water mark); **candidates**: `task-`, `sk-ill` and `ask-` followed by a space are released whole at once, `sk-` plus 19 alphabet characters then a space is released and plus 20 is withheld, `AIza` plus 34 released and plus 35 withheld, `GOCSPX-` plus 27 and 28 likewise, an `eyJ` run of 600 base64url characters with no `.` is released and, for a 10 MiB such run, the held bytes stay constant (high-water mark), `eyJ…` with a `.` and a header that decodes to JSON without `alg` is released; **partial content**: a 206 from the fake upstream gets 502 `withheld`, audit reason `partial`, zero body bytes sent, and so does any `Content-Range` on a profile without `itemsRange`; on a profile with it, a 200 carrying `0-24/*`, `0-24/25` or `*/0` passes whole with no `Content-Range` sent on, while `bytes 0-24/25`, `0-24` (no total), `0-24/25x`, the items form on a 206, and the items form on a profile without `itemsRange` are refused; **cut streams**: an upstream that sends a prefix of a held value and then resets, closes early, ends a chunked body with no terminal chunk or sends fewer bytes than `Content-Length` gives the caller bytes that stop before the held tail (none of the last (longest form minus 1) stripped characters, and no byte of an undecided candidate), checked in each form; a clean end releases the tail; a response trailer carrying a planted value is not passed; a response with `Content-Encoding: gzip` (body holding the planted value) gets 502 `withheld` with zero body bytes sent, `identity` passes, `gzip, identity` is refused; a seeded property test mixes
 random JSON with one planted copy at a random offset and always catches it.
 
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-14`.
+
 **`KBOX-25` Relay profiles: default-deny, named operations, `mustDeny` regression lists.** Source: design §5.5. A profile's allow rule is `{id, method, host,
 pathTemplate, query}`; template segments are literals or typed parameters (`{id:[A-Za-z0-9_-]{1,128}}`); a trailing `{rest:**}` is allowed only where a profile names it
 and each tail segment is still validated. A key's own allow set widens only by approval, and the box refuses to propose a rule matching a `mustDeny` sample (`KBOX-7`). "Widens" is meant as `KBOX-61` defines it: the set is a subset of the profile's rules, and any change, including a return to the whole profile, needs the phone.
@@ -656,6 +1110,8 @@ platform create and vault store gives the orphan found by `list` and revoked; re
 crash is reconciled; a lister with only `listAt` has an orphan at a stored location revoked with the same audit row, lists each stored location once per master, and never lists a box-made key's location; a step-10 stall of a key the box ends itself writes one `rotation.revoke_unconfirmed` row per run, not one per retry; a push repeated after a crash updates its receipt's object and creates none; `overlap: false` order (set new, push, redeploy at once, rollback sets the old value
 back); a second run for the same key is refused; a pasted old generation on an entry with a retirer is ended by it, and the run ends only after the verifier rejects the old value, N staying `grace`; a retirer that throws (`ambiguous`) or answers `absent` while the verifier still accepts leaves it `grace` with one notice; an entry with neither gives one `owner_ends` notice and the run ends once the verifier rejects, N staying `grace`; the proof watch retires a generation only after two proven verdicts at least 60 s apart, the second with no end call; a 403, a 404, a network error and a verdict proven once and then refused never retire; with no declared evidence a generation is ended again each sweep and stays `grace` (30 days of sweeps); a generation an active run owns, a key with an open deletion, a box-made key and a key with no master are skipped; a stop during the 60 s wait retires nothing; a throwing sweep audits `watch_failed` and the tick still runs; a watch whose platform call never answers leaves the next reconcile on time; a rolled-back generation with no platform key id is proven by the verifier path; no source file other than the proof watch, the deletion and the box-made revoke sets a generation `retired` (structural, with a planted negative control).
 
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-51`.
+
 **`KBOX-17` Failure keeps the old key.** Source: design §5.2. A failure at steps 3 to 8 rolls back: re-push generation N to the destinations already changed and redeploy those that were
 redeployed; end N+1 at the platform (if issued) and hear the platform's word on it as in step 10. A generation the platform issued, or the owner pasted, then becomes `grace` (watched until the proof watch retires it, `KBOX-51`): its value stays in the vault, the relay's scanner and the share file (`KBOX-33`) look for it, `GET /api/meta` counts it in `old_unproven`, and each sweep ends it through the entry's `retirer` where there is one, handed the value, retiring it only on proven evidence twice at least 60 s apart; with no retirer it waits for the owner to end it (no push and no notice beyond the failed run's one). The owner made a pasted key at the platform and the rollback ends nothing there, so it may still work. A generation is marked `failed` and its value deleted only when its issuer is `overlap: false` and the run holds a `platform_set` receipt (the box set the value and the rollback has set the old one back, so the new one stops working by the platform's one-value rule); every other new generation becomes `grace` (paste-rollback, 2026-11-13). Residual: a pasted value the platform never took (a typo) also lingers until its platform declares revoked evidence, and so does an `overlap: false` value the box chose that failed before reaching the platform (no receipt, so the box cannot tell it from a paste). A failed create run (no N) so leaves its issued key a `grace` generation: it may be live at the platform, and a delete of that key answers `cannot_confirm` until its platform declares revoked evidence (`KBOX-62`). The owner gets **one notice** per failed run: a Web Push for admin and master keys
 and a `rotation.failed` event (mission control raises the desk card) for every class; it names the step and the names-only reason and confirms the old key still works. A failure at
@@ -664,11 +1120,15 @@ step 10 retries with backoff (S-249; first retry after 1 minute, doubling to a c
 old key current in every destination, the new one revoked, and exactly one notice; a fault during rollback itself (a destination that refuses the re-push) keeps the run `failed` with a second
 named notice only for that destination; the retry schedule on `FakeClock`; the canary is absent from the failure texts.
 
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-17`.
+
 **`KBOX-52` The scheduler.** Source: design §5.2. Each key has `rotateEvery` (90 days by default). The due date is the earlier of the schedule and `expiresAt - grace - 1 day`, moved earlier
 where needed so that at most one admin or master rotation falls due per day (a schedule, not a cap: a manual "replace now" is never held back). For an admin or master key "due" opens
 an approval (a box-originated proposal, `KBOX-7`) and the old key keeps working while it waits. After a failed run (`KBOX-17`) the scheduler starts the key's next run no sooner than 24 hours after the failure itself (decided at build; the failure's one notice is not repeated meanwhile). A scheduled request the owner refuses is not proposed again by the scheduler for 7 days after the refusal, and one that expires unanswered not for 24 hours after the expiry (revision 2026-11-12: a refusal recorded nothing and the due date stayed past, so the next hourly tick asked again at once); the wait is counted from the time the approval records for its refusal or expiry, and a manual "replace now" is never held back by it. A key with an open delete run, or a pending `delete_key`, is skipped and takes no staggering day (`KBOX-62`). Test (`test/scheduler.test.ts`, `FakeClock`, a seeded property test): for any set of keys, at most one
 admin or master rotation is due per day and every due date is no later than the unstaggered one; an expiry earlier than the schedule wins; a manual rotation is never delayed; a due admin key
 opens exactly one approval and a second tick opens none; a due admin key whose approval is refused gets no new approval from any tick for 7 days and exactly one at the first tick after; one whose approval expires gets none for 24 hours and one after; a manual rotation right after a refusal starts at once.
+
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-52`.
 
 **`KBOX-15` Class is computed and never lowered by a caller.** Source: design §5.1. The class is the higher of `classify(scope, {})`, `classify(scope, location)` (the issuer's, or the entry's for a paste-only platform) and the owner's mark: a location may raise a class, never lower it, because no platform answer yet shows that a named place narrows a key (Vercel's project token, probe `vercel.cli-project-token`, is UNVERIFIED), so a Vercel token naming a project classes master and enters by paste. Mission control may mark a
 key admin but never lower one. A caller asking the box to issue an "ordinary" key whose scope the adapter classes admin gets an admin key and an approval (`POST /api/keys` answers `class: "admin"`
@@ -692,6 +1152,8 @@ without a view session is refused and stores nothing; an action replaced between
 (canary); the retry keeps the field; no response contains a URL to the box; the 16 against 32 floor disagreement of mission control's KREQ-14 is not copied: this rule's floor is 16 and the shape check decides
 (see open point 2).
 
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-12`.
+
 **`KBOX-34` Key issue, rotations, deliveries (and no intake of retired values): the routes mission control and `hand-off` call.** Source: design §6.3, §6.6, §6.7 (AKEY-3, AKEY-4); shapes decided here. All scope `control`.
 - `POST /api/keys` body `{platform, name, projects, scope, location?, label?, destinations?, rotate_every_days?}`: an ordinary key on a platform with an issuer is created at once (`201 {keyref, class, status}`);
   an admin class result opens an `add_key` approval (`202 {keyref, class, approval_id}`); a master class result opens a paste task, because no
@@ -704,6 +1166,8 @@ without a view session is refused and stores nothing; an action replaced between
   `KBOX-2`); `POST /api/deliveries/{id}/ack` marks it delivered and the delivery row keeps no value. A delivery stays available until acked (retry-safe). An unacknowledged delivery older than the key's grace period
   raises one `box.notice` (decided here: no deadline stalls the run, it waits). A delivery exists only for an **ordinary** key; the route refuses any other class with 403.
 Test (`test/key-routes.test.ts`): each route's response shape pinned; the three outcomes of `POST /api/keys`; `POST /api/retired` with a control token answers exactly as an unknown route does; a delivery value route is refused for an admin key and after the ack; an ordinary key on a paste-source platform is `rejected`; an ack for an unknown id is `not_found`; the retried delivery returns identical bytes; a master result on an issuer platform opens a paste task and calls no issuer; a master on an entry without a verifier, or one whose verifier does not apply to it (`KBOX-58`), is `rejected`; a master rotation on a non-`selfRotate` issuer opens a paste task.
+
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-34`.
 
 **`KBOX-57` Placement: one stored location per key.** Source: design §5.1, §5.4; decided 2026-11-12. A key's location is where its platform holds it: `{region?, project?}`, platform names only. Each registry entry declares the fields it uses (`location`), each with a full-match pattern, the classes that must name it, and whether it names an upstream host; an entry that declares none takes no location. The location enters only as the `location` member of `POST /api/keys` and of the `add_key` action (`KBOX-53`); it is refused at proposal (`rejected`) when it names a field the entry does not declare (`location_field_unknown`), a value its pattern refuses (`location_bad_value`), or lacks a field the key's class must name (`location_missing`), and a scope item `region:…` or `project:…` on an entry that declares that field is refused (`location_in_scope`), so placement has one source. A location never lowers a class (`KBOX-15`).
 **Masters.** A platform's master for a key is the one row that: is master class on that platform; has a current generation the vault lends; has a stored location naming no field that the key's location lacks or names differently (an empty stored location covers every place); is master by its own `classify(scope, stored location)` (a row raised to master only by the `KBOX-15` floor, such as a Vercel project token, is no master); and, for each scope-item prefix in the entry's `masterItems` (Vercel `team:`), carries the same items with that prefix as the key. `projects` and row order never take part. Where a proposal needs the master (a key the issuer creates by run, or an entry with a `locationProver`), none is `rejected` (`no_master`) and two or more are `rejected` (`master_ambiguous`) before anything is proposed or opened; a run step that finds none or two fails with that code (`KBOX-17` rollback, one notice). The prover and the issuer get the master from this one rule. A key with an open delete run is no candidate (`KBOX-62`).
@@ -731,6 +1195,8 @@ Test (`test/location.test.ts` for the pure check, `test/key-routes.test.ts`, `te
 **The words** (`KBOX-8`): `set_schedule` keeps its sentence and, when `grace_hours` is 0 and the key has a runtime destination, adds "Apps still holding the old key fail until they redeploy." `demote` keeps its sentence and, when the key falls to ordinary, adds "Machines granted it lose relay use, and the leak check on your workstations stops looking for its value. Its allow rules are kept."; when it falls from master to admin, "It stays an admin key." The page is told the class the key falls to by the same check that decides `nothing_to_lower`.
 
 Test (`test/key-executors.test.ts`, `test/share-file.test.ts`, `test/words.test.ts`): each kind's unknown key at proposal and at execution; the box key's `demote` and a `set_schedule` with grace 0 `box_made` at proposal and, with the proposal check bypassed, at execution; `nothing_to_lower` (an unmarked key, and a marked key whose scope keeps its class); `run_exists` at proposal and `run_open` at execution; `demote` to ordinary drops grants and keeps allow rules, and the share writer's next file lacks the key with `version` + 1 and one `share.version`; `set_schedule` writes `rotate_every_days` and `grace_hours` and one `key.changed`, and the scheduler's next tick uses them; a run that has not promoted takes the new grace; a crash after `approved` committed (an executor that throws once, then a restart): the row is `failed`/`interrupted`, one notice, the executor not called again, and `install_update`, `rotate_key` and `add_key` rows untouched.
+
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-60`.
 
 ### Unit `allow-rules`: a key's own allow set
 
@@ -769,6 +1235,8 @@ Test (`test/allow-rules.test.ts`, `test/words.test.ts`, `test/lend.test.ts`): at
 **Words** (`KBOX-8`): the page keeps its title and "Delete the key <keyref> at its platform." and adds, as they apply: "The box ends it on <platform>, waits until it stops working, then erases its copy." (every live generation ended by the box); "The box cannot end it on <platform> itself. You end it there; the box erases its copy once it stops working." (any ended by the owner); "It no longer works anywhere; the box only erases its copy." (none live); "Apps that read it from <target>, <target> stop working." (its destinations, names only); "Machines granted it lose relay use at once." (it has grants); "It is in the middle of a key change; the new key and the old one are both ended." (an open grace or revoking run). Push A: "End the key <name> on <platform>; the box erases its copy once it stops working." Push B: "The box could not end the key <name> on <platform> yet. End it there if you can; the box keeps checking." (kind `delete_waiting`; names only, never a value or a prefix). **Events (`KBOX-31`):** no new kind; `box.notice` code `delete_waiting`, text `key deletion waiting`, once per deletion. **Audit `detail` schemas (`KBOX-50`, closed; the row's ref is the keyref):** `key.delete_started {run_id, live_gens: integer, superseded_run?}`; `key.delete_unconfirmed {run_id, ender: issuer|retirer|owner}`; `key.deleted {run_id, platform, gens: integer, destinations: integer}`; `rotation.drive_failed` gains the codes `delete_unlinked` and `delete_ledger_repaired`.
 
 Test (`test/delete-key.test.ts`, `test/migrations.test.ts`, `test/meta-db.test.ts`, `test/control-read.test.ts`, `test/words.test.ts`, `test/scheduler.test.ts`, `test/key-executors.test.ts`): each proposal code, and `cannot_confirm` for an entry whose evidence probe is unverified while the same entry with it proven is accepted; the execution re-check (`box_made`, `unknown_key`, `run_open` for a pre-promote and a leased run, `master_in_use` for a dependant added after the proposal); the open transaction; lend refused after open, with a grant row written behind it too; other kinds naming the key `key_deleting`; a 403, a 404 and a network error never confirm; two verdicts at least a minute apart, the second sending no end call; dead, alive, dead, dead erases only after the second pair; the platform down at the end or at the confirmation keeps the key with one notice, one push B and one `key.delete_unconfirmed`, retries 1, 2, 4 … 60, 60 minutes and no second notice after a restart; a key that still works is not erased after 30 days; a revoke answering absent while the key works is not erased; the owner path (one notice, push A naming the key's name and platform and no value, no end call; erased once the evidence says revoked twice) and an owner who never ends it (hourly, one notice, approval without result, `deleting` in `GET /api/meta`); a master's grace generation ended with its current value before the current one, `master_in_use`, a deleting master no candidate; a grace generation unconfirmed leaves the current one un-ended; delete during grace supersedes the run; a restart 10 s after `dead_seen_at` does not erase before 60 s; a crash at each checkpoint (`delete_opened`, `delete_end_called`, `delete_dead_seen`, `delete_confirmed`, `delete_vault_retired`, `delete_erased`) and before open; the release before's rollback; the erase leaves no row naming the keyref outside the kept tables, no vault file (a file without a row included), the dead ids in `orphan_notices`, no orphan notice at reconcile (a never-known `kbox_` id still raises one) and gen 1 on re-add; a generation written between the vault loop and the erase transaction is deleted too; the structural erase-list test and its negative control; a throwing step notices; `putKey` refused during a deletion; the share file keeps the key while it is deleted and drops it after the erase (version + 1, one `share.version`); migration 3 (v2 to v3 keeps every row, version 3, the table list with `key_deletions`); the page and push words; a pending deletion holds back the tick; F3 leaves `delete_key` alone.
+
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-62`.
 
 ### Unit `verifier-reach`
 
@@ -820,6 +1288,8 @@ base64 copy (all six alignments, wrapped at 64 and 76 columns) and nothing else;
 covers a prefix or JWT header; `version` strictly increases across restarts and after a crash between write and announce (the file is never announced before it is durable, never rewritten with a lower version); the signature
 fails on one flipped body byte; no core byte of any canary is in the file beyond the declared public prefix and `anchor` equals the adapter's public prefix; a SHA-256 window-slot known-answer vector made independently (Python `hashlib`, recorded in `test/fixtures/share-v4/`), HMAC and Ed25519 known-answer vectors pass. The corpus
 (`store.json` of synthetic values, `share.json`, `planted/*`) is the cross-repo golden that devbox unit 9 runs against its `admin-match` v4 backend; this closes the ordering gap noted in "Contradictions".
+
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-33`.
 
 ### Unit `google`: the box's own identity toward Google Cloud
 
@@ -974,6 +1444,8 @@ Claude login tokens (`sk-ant-o…`) are out of scope (S-349 class). Stripe: rest
 platforms without an issuer are not the box's business (design §5.3: mission control's desk card, metadata only in mission control). Test (`test/paste-platforms.test.ts`): `shape` fixtures and near misses for each prefix; the verifier
 statuses over `fakePlatform()` (200, 401, 403, timeout); the retire-after-paste-rotation call sequence for Anthropic with the old key rejected by the verifier before it is marked `retired` (`KBOX-51` step 10); the registry check that
 neither exports `relay`; the paste flow end to end through the real `/p/<id>` route with `softAuthenticator()` for each platform; the `verifier` contract suite; the hinted call is the verifier's first call; an unknown hint is refused at paste.
+
+**Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-40`.
 
 ## Fixed words on the box's pages
 
