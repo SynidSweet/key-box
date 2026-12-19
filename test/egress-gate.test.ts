@@ -216,14 +216,14 @@ test('KBOX-47 the TLS connector checks the certificate against the host name', a
   await assert.rejects(createTlsConnector({ ca }).connect({ address: '127.0.0.1', port, servername: 'api.pathplat.example' }, new AbortController().signal));
 });
 
-test('KBOX-47 deploy/egress-hosts.json names every push host for core push only and every runtime.lock download host for the update intake only', () => {
+test('KBOX-47 deploy/egress-hosts.json names every push host for core push only and every runtime.lock download host plus release-assets.githubusercontent.com for the update intake only (revision 7)', () => {
   const parsed = parseEgressHosts(JSON.parse(readFileSync(new URL('../deploy/egress-hosts.json', import.meta.url), 'utf8')) as unknown);
   assert.ok(parsed.ok);
   const push = JSON.parse(readFileSync(new URL('../src/data/push-hosts.json', import.meta.url), 'utf8')) as string[];
   assert.deepEqual(parsed.value.filter((h) => h.caller === 'push').map((h) => h.host).sort(), [...push].sort());
   const lock = readFileSync(new URL('../runtime.lock', import.meta.url), 'utf8');
   const downloads = [...lock.matchAll(/^[^#\s].*\s(https:\/\/\S+)$/gm)].map((m) => new URL(m[1] ?? '').hostname);
-  assert.deepEqual(parsed.value.filter((h) => h.caller === 'update').map((h) => h.host).sort(), [...new Set(downloads)].sort());
+  assert.deepEqual(parsed.value.filter((h) => h.caller === 'update').map((h) => h.host).sort(), [...new Set([...downloads, 'release-assets.githubusercontent.com'])].sort());
   assert.ok(parsed.value.every((h) => h.purpose.length > 0));
 });
 

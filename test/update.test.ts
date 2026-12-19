@@ -9,13 +9,18 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { parseTar } from '../src/pure/tar.ts';
 import { releaseHash, releaseText } from '../src/pure/release-hash.ts';
+import { createBinaryFetcher } from '../src/shell/binary-fetcher.ts';
+import type { BinaryFetcher } from '../src/shell/binary-fetcher.ts';
 import { createTrustInstaller } from '../src/shell/trust-installer.ts';
 import { createUpdater } from '../src/shell/updater.ts';
 import { systemdUnits } from '../src/shell/systemd.ts';
 import { softApprover } from './kit/approver.ts';
-import { FakeClock, drive, seededRandom, tempDir } from './kit/index.ts';
+import { FakeAudit } from './fakes/audit.ts';
+import { FakeClock, TimedClock, drive, seededRandom, tempDir } from './kit/index.ts';
 import { approveWorld } from './support/approve-world.ts';
 import type { World } from './support/approve-world.ts';
+import { gz, nodeTar } from './support/binary-archives.ts';
+import { body, standIn } from './support/download-world.ts';
 import { CADDY_BIN, NODE_BIN, addActionOf, installWorld, lockFor } from './support/install-world.ts';
 import { gitGlobalHeader, tarOf } from './support/tar.ts';
 import type { TarEntrySpec } from './support/tar.ts';
@@ -140,7 +145,7 @@ test('KBOX-6 a file with group or other execute bits only is 0644 in the hash te
 
 // --- core: POST /api/updates, the executor, the trust port ------------------------------------------------------------
 
-async function updateWorld(t: TestContext) {
+async function updateWorld(t: TestContext, binaries?: BinaryFetcher) {
   const iw = await installWorld(t);
   let world: World | undefined;
   const must = (): World => {
@@ -154,6 +159,7 @@ async function updateWorld(t: TestContext) {
     propose: (input) => must().core.approvals.propose(input),
     approvals: () => must().core.approvals,
     events: { append: (kind, data) => must().parts.events.append(kind, data) },
+    ...(binaries === undefined ? {} : { binaries }),
   });
   world = await approveWorld(t, { routes: updater.routes, executors: { install_update: updater.executor }, updateChanges: (action) => updater.changes(action) });
   const w = world;
@@ -444,8 +450,11 @@ test('KBOX-6 the install page counts the files added, changed and removed agains
 });
 
 test('KBOX-6 the install page names each pinned binary whose hash changes, with its version, hash and official download', async (t) => {
-  const { w, post } = await updateWorld(t);
+  const clock = new TimedClock(1_000);
+  const server = await standIn(t, clock);
+  const { w, post } = await updateWorld(t, createBinaryFetcher({ egress: server.egress, scheduler: clock, clock, audit: new FakeAudit() }));
   const newNode = Buffer.from('#!/bin/sh\necho fake node 25\n');
+  server.serve('nodejs.org/dist/v24.11.1/node-v24.11.1-linux-arm64.tar.gz', body(gz(nodeTar(newNode))));
   const bundle = BUNDLE.map((e) => (e.name === 'runtime.lock' ? { ...e, body: lockFor(newNode, CADDY_BIN) } : e));
   const { approval_id } = (await post(tarOf(bundle))).json() as { approval_id: string };
   const item = (await w.queue()).find((q) => q.approval_id === approval_id);
