@@ -5,7 +5,8 @@ is left): this file and the code are the channels. REWRITE it (never append) whe
 
 ## Where things stand
 
-Main is `e1960a1`, tag `v2`. All spec units are built except `google-jwks` (see Remaining). Release v2 is the box on a Raspberry Pi 3 B+
+Release v2 is tag `v2` (`e1960a1`); main has moved on since: the journeys, the release download, spec revisions 6 to 8. All spec units
+are built except `google-jwks`, revision 8's `paste-guards` and `pending-watch`, and revision 6's pool units (see Remaining). Release v2 is the box on a Raspberry Pi 3 B+
 (1 GB, arm64, Ubuntu Server 24.04 raspi image) reached over Tailscale at `keybox.tail09a879.ts.net`: phone pages on `https://<host>:8443`,
 machine API and relay on `https://<host>` (443). The owner has not done the first boot yet; nothing has run on the real Pi.
 
@@ -33,8 +34,9 @@ KBOX-60's crash rule: at start (`openApproveCore`, before anything is served) ev
 recorded `failed` / `interrupted` with one `box.notice` and never re-run, except `install_update`, `rotate_key`, `add_key` and
 `delete_key`, which resume themselves (`RESUMES_ITSELF`, `src/shell/approve-core.ts`).
 
-Spec: `docs/spec.md` (Revision 5 is the Pi and Tailscale move, KBOX-63..67; units: the Build units table at the end for the earlier
-revisions, and Revision 5's own list in its section). Setup guide for the owner:
+Spec: `docs/spec.md` (Revision 5 is the Pi and Tailscale move, KBOX-63..67; Revision 6 the spare key pool for Anthropic and Stripe,
+KBOX-68..74; Revision 7 the release asset host; Revision 8 the paste guards and watched pending values; units: the Build units table at
+the end for the earlier revisions, and each later revision's own list in its section). Setup guide for the owner:
 `docs/setup-checklist.md`. The lane that built v2 (`api-keys-design`) handed over on 2026-11-17; its design
 (`briefs/pi-tailnet.spec.md`, cited by the spec as "design 3.x") and unit verdicts are in `/home/petter/.local/share/lanes/key-box/`,
 outside the repo.
@@ -69,7 +71,8 @@ outside the repo.
     `routes-control` (incl. `GET /api/bootstrap-facts`), `private-db`, `clock`, `random`, `facts-file` (the one writer of the facts file).
   - Approval half: `approve-core` (`openApproveCore`), `approvers`, `approvals`, `tokens`, `routes-approve`, `push`, `push-transport`,
     `console` (root side of the setup and recovery codes).
-  - Update: `updater` (core's intake, `POST /api/updates`), `trust-installer` (real `TrustPort`), `installer` + `safe-open` + `systemd`
+  - Update: `updater` (core's intake, `POST /api/updates`; at intake it downloads each new pinned binary through `binary-fetcher`,
+    checked by `src/pure/binary-download.ts`), `trust-installer` (real `TrustPort`), `installer` + `safe-open` + `systemd`
     (kb-install's root half; `systemd.ts` has `selfCheck` and `joinCheck`), `update-rehearsal` (kb-bench's rehearsal).
   - Relay: `relay-http` (kb-relay; `src/main-relay.ts`), `lend-core` + `lend-socket`, `minted-values`, `egress` + `egress-system` (the one
     outbound gate; hosts from the registry and `deploy/egress-hosts.json`), `adapter-http`.
@@ -128,32 +131,39 @@ outside the repo.
 
 ## Remaining
 
-1. `google-jwks` (KBOX-41, KBOX-47, KBOX-55) with its own S-795 retirement unit `retire-jwks-served`; Google stays off until then. The
+1. Spec revision 8's units, before any real key goes on the box: `paste-guards` (KBOX-12, KBOX-40: a paste is refused `wrong_kind` or
+   `duplicate` before the verifier, through the new `src/shell/held-values.ts`) and `pending-watch` (KBOX-14, KBOX-33: `pending`
+   generations are watched by the relay scanner and listed in the share file). Without them, pasting a key's current value ends the key
+   every destination uses, an Anthropic admin key passes as an app key, and a pushed value is unwatched until promote. Revision 6's pool
+   units (KBOX-68..74) come after them and wait for the owner's answers to revision 6's decisions.
+2. `google-jwks` (KBOX-41, KBOX-47, KBOX-55) with its own S-795 retirement unit `retire-jwks-served`; Google stays off until then. The
    local branch `unit/google-a` is an earlier attempt at the identity half, superseded by `google-a` on main (`5ccedfe`); do not build on it.
-2. After the owner's first boot: read `GET /api/bootstrap-facts` once (`bench`, `bench.over`; any `update.*` item over budget is settled
+3. After the owner's first boot: read `GET /api/bootstrap-facts` once (`bench`, `bench.over`; any `update.*` item over budget is settled
    before any key is pasted), and confirm what only the real Pi shows: the Tailscale certificate through Caddy's `get_certificate
    tailscale`, chrony NTS time from a cold clock and chrony held until then, the radios soft-blocked through `/sys/class/rfkill`,
    config.txt's `[all]` lines, apt over `https://ports.ubuntu.com`, the setup QR on tty1. Then mission control sets `MC_KEYBOX_ORIGIN` and
    each machine is enrolled with the owner's phone approval. No agent ever gets a login, root or console on the box.
-3. Checked against the code on `e1960a1`:
+4. Checked against the code (on `e1960a1` unless a line says otherwise):
    - `delete_key` executor: built (KBOX-62; `src/main-core.ts:232` wires it, `src/shell/rotation.ts:124` is the executor). Not open.
    - Journeys J1, J4 and the two-process J3: built 2026-12-19 (`test/journeys/admin-rotation`, `update-install`,
      `rotation-processes`). Not open. J1 runs in one process (the spec says separate processes; a separately started core cannot
      finish setup without root's kb-install); J4 leaves the real systemd restart and health check unverified.
-   - Release downloads into `<H>.bin`: still open. Core only reads and cleans `<H>.bin` (`src/shell/updater.ts:24,144`) and the installer
-     refuses a changed pin without it (`src/shell/installer.ts:278-301`, `lock`); nothing downloads. GitHub's redirect host must join
-     `deploy/egress-hosts.json` (caller `update`) when it is built (the `github.com` row says so).
-   - Trust request `deadline`: still optional. Absent parses as no deadline (`src/pure/install-request.ts:81-83`, type at `:19`);
-     only a present malformed one is `bad_request` (`:105-106`). Core always writes one (`src/shell/trust-installer.ts:57`).
-4. Design notes not built: coalesce repeated `proof.refused` audit rows (one per source and minute with a count; today one row per refusal,
+   - Release downloads into `<H>.bin`: built (unit `update-download`). At bundle intake, before the approval opens, core downloads each
+     new pinned Node or Caddy binary into `staging/<H>.bin/<name>`, checked against `runtime.lock`'s sha256 (limits: archive 128 MiB,
+     unpacked 1 GiB, binary 256 MiB, 10 min each, 3 redirects, https only, one intake at a time); kb-install installs exactly those
+     bytes. `release-assets.githubusercontent.com` joined `deploy/egress-hosts.json` for caller `update` (spec revision 7). UNVERIFIED:
+     no live download has run, so the real archives' member paths (copied from the bootstrap's tar lines) and GitHub's redirect host
+     are first exercised by the next VM acceptance or on the Pi.
+   - Trust request `deadline`: the spec does not require one (no request shape has a deadline; `refused:late` is the time gate). Not open.
+5. Design notes not built: coalesce repeated `proof.refused` audit rows (one per source and minute with a count; today one row per refusal,
    `src/shell/approvers.ts:187`); carry each platform's own key id per live generation in the snapshot (the store has `platform_key_id`,
    `src/shell/rotation-store.ts:212`; `ControlSnapshot` keys lack it, `src/ports/meta.ts:81`); run kb-install's time budgets on a
    monotonic clock (it uses `systemClock`, `Date.now`, `src/cli/kb-install.ts:52`; `kb-bench` already uses `performance.now`).
-5. Probes: ids still listed in an adapter's `unverified.json` stay UNVERIFIED (Google API-key rotations wait on
+6. Probes: ids still listed in an adapter's `unverified.json` stay UNVERIFIED (Google API-key rotations wait on
    `google.apikey-verify-call`). A live SDK run through the relay with a `~` address has not been done.
-6. Open, not fixed: the control enrol window is per label only (accepted residual, see Decisions); the phone app ran in real Chromium but
+7. Open, not fixed: the control enrol window is per label only (accepted residual, see Decisions); the phone app ran in real Chromium but
    never on a real phone's browser and passkey; findings of the unit verdicts that no fix commit names are in the verdict files.
-7. Tidy: `ports/platform.ts` carries Vercel-only types (`operations?`, `vetSetting?`) on the generic `PlatformEntry`. Google: a disabled
+8. Tidy: `ports/platform.ts` carries Vercel-only types (`operations?`, `vetSetting?`) on the generic `PlatformEntry`. Google: a disabled
    key is still DELETEd once by the sweep; the Secret Manager destination `remove` throws `remove_unsupported`.
    `README.md` still says "no code yet".
 
@@ -213,9 +223,11 @@ outside the repo.
 
 ## Recent
 
+- `update-download` (`68bb9b7`..`d0639e9`): core downloads each new pinned binary at bundle intake (see Remaining 4); spec revision 7
+  (the release asset host). Two pre-existing tests changed by the orchestrator's ruling: the KBOX-47 exact host set gains
+  `release-assets.githubusercontent.com`, and `test/update.test.ts`'s world gets a stand-in fetcher with its assertions unchanged.
+- Spec revisions 6 (`ecb169e`, the spare key pool) and 8 (`d351569`, paste guards); the Anthropic Workload Identity Federation probe
+  (`d168a74`, `docs/probes/anthropic-wif.md`): a Vercel function exchanges its OIDC token for Anthropic access with no Anthropic key.
+- `journeys` (`7ee2c43`, `3dc32bb`): J1 admin rotation, J4 update install and rollback, J3 as two processes on unix sockets.
 - `release-v2` (`c6b643e`..`e1960a1`): the user-data renderer, `scripts/release-hash.sh` and the hermetic VM acceptance harness; tag `v2`
-  at `e1960a1`, H and floor above. The stolen-box runbook names the platforms' own pages (read 2026-11-16).
-- `radio-off` (`cd2da0c`, `545ecaf`, `f1f648c`): the first boot soft-blocks Wi-Fi and Bluetooth through `/sys/class/rfkill`, config.txt
-  lines go under `[all]` (a missing final newline keeps the last line whole); C3 retired the three pins of the old rfkill program call.
-- `pi-bootstrap` and friends (`5a6c7c3`..`071df3e`): nftables, NTS-only chrony, plain DNS, Tailscale apt source, unit order, the Pi
-  checklist; before them `kb-join`, `console-tty1`, `caddy-tailnet`, `host-model` and `retire-oracle-hosts` moved the box off Oracle.
+  at `e1960a1`, H and floor above.
