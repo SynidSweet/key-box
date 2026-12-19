@@ -473,7 +473,7 @@ test('KBOX-55 the JWKS never lists another google master key: only the box key\'
 
 // --- the share file ------------------------------------------------------------------------------------------------------------------
 
-test('KBOX-55 KBOX-33 the share file watches a box key\'s pending generation (not as retired); another key\'s pending generation is still not listed', async (t) => {
+test('KBOX-55 KBOX-33 the share file watches a box key\'s pending generation (not as retired); since revision 8 landed, another key\'s pending generation is listed too', async (t) => {
   const clock = new TimedClock(NOW);
   const parts = openCore({ stateDir: join(await tempDir(t), 'state'), clock, scheduler: clock, random: seededRandom(8) });
   t.after(() => parts.close());
@@ -499,6 +499,7 @@ test('KBOX-55 KBOX-33 the share file watches a box key\'s pending generation (no
   const listed = (await share.keys()).map((k) => ({ name: k.name, gen: k.gen, retired: k.retired, watched: k.value !== '' }));
   assert.deepEqual(listed, [
     { name: 'MAPS_KEY', gen: 1, retired: false, watched: true },
+    { name: 'MAPS_KEY', gen: 2, retired: false, watched: true },
     { name: 'OIDC_SIGNING_KEY', gen: 1, retired: false, watched: true },
     { name: 'OIDC_SIGNING_KEY', gen: 2, retired: false, watched: true },
   ]);
