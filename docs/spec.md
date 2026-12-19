@@ -546,6 +546,20 @@ No build unit edits a pre-existing test other than `retire-rev6-pins`. Every new
 
 ---
 
+## Revision 7 (the release asset host)
+
+Building the binary download of `KBOX-6` (unit `update-download`) found that the pinned Caddy URL on `github.com` answers `302` with a `Location` on `release-assets.githubusercontent.com` (one `HEAD` request without following redirects, 2026-12-19). `KBOX-47` allowed caller `update` only the hosts named in `runtime.lock`, so every Caddy download would have been refused at that redirect.
+
+**Amendments, each also marked "Amended in revision 7" at the rule's own place.**
+
+| Rule | The change |
+|---|---|
+| `KBOX-47` | Caller `update` may reach the download hosts named in the pinned `runtime.lock` and `release-assets.githubusercontent.com`, the host GitHub's release downloads redirect to. `deploy/egress-hosts.json` lists it with caller `update` and its purpose. Redirects are followed only through the egress gate: at most 3 hops, `https` only. A hop to any other host is refused (`download_host`). The pinned sha256 still decides whether any byte is kept, so the extra host adds reach, not trust. If GitHub moves its asset host, Caddy downloads fail closed and a release amends this row. Test (`test/egress-gate.test.ts`): the `update` hosts are exactly the `runtime.lock` hosts plus this one host. |
+
+The unit `update-download` changes that one pre-existing assertion to match.
+
+---
+
 ## In plain words
 
 The key box is a small computer of its own, the owner's Raspberry Pi at home, reached only over the owner's Tailscale network, that holds the keys which could do real damage: the admin keys and the keys that make
@@ -1088,6 +1102,8 @@ metadata address, IPv4-mapped IPv6, a name that resolves first to a public and t
 the production wiring is run against literal-IP URLs without opening any socket (the refusal is before connect).
 
 **Amended in revision 5:** caller `identity` and the host `iam.googleapis.com`. See "Revision 5 (Raspberry Pi and Tailscale)", Amendments.
+
+**Amended in revision 7:** caller `update` also reaches `release-assets.githubusercontent.com`. See "Revision 7 (the release asset host)", Amendments, row `KBOX-47`.
 
 ### Unit `rotate`: the orchestrator, reconcile, the scheduler, the paste source, key issue and deliveries
 
