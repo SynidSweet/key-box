@@ -26,7 +26,7 @@ export interface MetaShareSourceDeps {
 /** The project a key with no project is listed under. */
 const NO_PROJECT = '-';
 
-/** The generations of a key that were live and are not the current one: in grace, or revoked and retired. A pending or failed one never was. */
+/** The generations of a key that were live and are not the current one: in grace, or revoked and retired. A failed one never was; a pending one is listed apart (`pendingGenerations`). */
 function retiredGenerations(rows: readonly Pick<GenRow, 'gen' | 'status'>[], current: number): number[] {
   return rows
     .filter((row) => row.gen !== current && (row.status === 'grace' || row.status === 'retired'))
@@ -34,7 +34,7 @@ function retiredGenerations(rows: readonly Pick<GenRow, 'gen' | 'status'>[], cur
     .sort((a, b) => a - b);
 }
 
-/** KBOX-55: a box-made key's generations that are published before they are current. */
+/** KBOX-33: a key's pending generations, listed from the write that stores them: the value is pushed at step 6 of KBOX-51, before it is current. */
 function pendingGenerations(rows: readonly Pick<GenRow, 'gen' | 'status'>[], current: number): number[] {
   return rows
     .filter((row) => row.gen !== current && row.status === 'pending')
@@ -50,7 +50,7 @@ export function createMetaShareSource(deps: MetaShareSourceDeps): ShareSource {
         if (key.class === 'ordinary') continue;
         const shape = deps.shapeOf(key.platform, key.keyref);
         const rows = deps.generations?.(key.keyref) ?? [];
-        const pending = deps.boxMade?.(key.platform, key.keyref) === true ? pendingGenerations(rows, key.gen_current) : [];
+        const pending = pendingGenerations(rows, key.gen_current);
         const gens = [
           { gen: key.gen_current, retired: false },
           ...pending.map((gen) => ({ gen, retired: false })),

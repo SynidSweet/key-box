@@ -136,11 +136,11 @@ export function createLendHandler(deps: LendCoreDeps): LendHandler {
     return false;
   };
 
-  /** The generations of a key whose values may still work: the current one and every `grace` one, chosen by status (KBOX-14, KBOX-51). */
+  /** The generations of a key whose values may be out: the current one, every `grace` one and every `pending` one (pushed at step 6 of KBOX-51), chosen by status (KBOX-14). Lending reads the current one only. */
   const liveGenerations = (key: MetaKey): readonly number[] => {
     const rows = deps.generations?.(key.keyref);
     if (rows === undefined) return [key.gen_current, key.gen_current - 1].filter((g) => g >= 1);
-    return [key.gen_current, ...rows.filter((r) => r.status === 'grace' && r.gen !== key.gen_current).map((r) => r.gen)];
+    return [key.gen_current, ...rows.filter((r) => (r.status === 'grace' || r.status === 'pending') && r.gen !== key.gen_current).map((r) => r.gen)];
   };
 
   /** The forms of every live value: the current generation of each key and every one that may still work, and the minted values. */

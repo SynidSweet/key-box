@@ -442,6 +442,8 @@ export function createRotationStore(db: DatabaseSync, clock: Clock, hub: EventSi
           `INSERT INTO rotation_gens (keyref, gen, status, platform_key_id, region, project) VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT (keyref, gen) DO UPDATE SET status = excluded.status, platform_key_id = excluded.platform_key_id, region = excluded.region, project = excluded.project`,
         ).run(gen.keyref, gen.gen, gen.status, gen.platformKeyId, gen.location.region ?? null, gen.location.project ?? null);
+        // KBOX-33 (revision 8): a pending value is listed in the share file from the write, so the write is one change of the key.
+        if (gen.status === 'pending') keyChanged(gen.keyref);
       });
     },
     markProved(keyref, gen, at) {
