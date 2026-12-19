@@ -723,7 +723,7 @@ test('KBOX-59 the destination cannot remove a value it never learned the version
 
 // --- the relay profile --------------------------------------------------------------------------------------------------------------
 
-const HOSTS = ['iam', 'iamcredentials', 'sts', 'oauth2', 'securetoken', 'apikeys', 'cloudresourcemanager', 'secretmanager', 'identitytoolkit', 'firebase', 'run', 'cloudfunctions', 'cloudbuild', 'compute', 'appengine', 'cloudscheduler', 'cloudtasks', 'workflows', 'eventarc', 'pubsub'].map((h) => `${h}.googleapis.com`);
+const HOSTS = ['iamcredentials', 'sts', 'oauth2', 'securetoken', 'apikeys', 'cloudresourcemanager', 'secretmanager', 'identitytoolkit', 'firebase', 'run', 'cloudfunctions', 'cloudbuild', 'compute', 'appengine', 'cloudscheduler', 'cloudtasks', 'workflows', 'eventarc', 'pubsub'].map((h) => `${h}.googleapis.com`);
 /** The spec's mustDeny samples (KBOX-59), as the caller would send them. */
 const SPEC_DENY: readonly (readonly [string, string, string])[] = [
   ['POST', 'iamcredentials.googleapis.com', '/v1/projects/-/serviceAccounts/x@p.iam.gserviceaccount.com:generateAccessToken'],

@@ -173,7 +173,7 @@ test('KBOX-55 kitFor gives the box keyref only its box key, its shape and master
   const { entry } = googleWithApiKeys(new FakePlatformWorld(seededRandom(4)));
   const kit = kitFor(sourceOf([entry]), { platform: 'google', keyref: BOX_REF });
   assert.ok(kit !== undefined);
-  assert.deepEqual(Object.keys(kit).sort(), ['boxKey', 'classify', 'shape']);
+  assert.deepEqual(Object.keys(kit).sort(), ['boxKey', 'boxKeyPublisher', 'classify', 'shape']);
   assert.equal(kit.boxKey, entry.boxKey);
   assert.deepEqual(kit.shape, SIGNING_KEY_SHAPE);
   assert.equal(kit.classify?.({ items: ['read'] }, { project: 'p-proj1' }), 'master');
