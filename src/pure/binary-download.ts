@@ -174,6 +174,8 @@ export function memberScanner(member: string, limits: ScanLimits): MemberScanner
     return step;
   };
   const refuse = (code: ScanRefusal): ScanStep => over({ kind: 'refused', code });
+  /** The state as the helpers above left it (they reassign it, which narrowing in `push` cannot see). */
+  const current = (): State => state;
   const skip = (bytes: number): void => {
     state = bytes === 0 ? { at: 'header' } : { at: 'skip', left: bytes };
   };
@@ -237,7 +239,7 @@ export function memberScanner(member: string, limits: ScanLimits): MemberScanner
     const step = ((): ScanStep | undefined => {
       while (at < chunk.length) {
         if (consumed + at > limits.unpackedBytes) return refuse('too_large');
-        const s: State = state;
+        const s = current();
         switch (s.at) {
           case 'over':
             return s.step;
