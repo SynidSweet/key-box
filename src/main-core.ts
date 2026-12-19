@@ -237,7 +237,7 @@ export async function startCore(env: NodeJS.ProcessEnv, runtime: CoreRuntime = s
       precheck,
     });
     vercelPages = vercelRoutes({ ops: vercelOps, approvals: approve.approvals, precheck });
-    const opened = openRotation({ parts, approvals: approve.approvals, approvalRecords: approve.approvals, approvers: approve.approvers, push, clock, scheduler, random, audit: parts.audit, source, ...(identity === undefined ? {} : { federation: { identity, minted } }) });
+    const opened = openRotation({ parts, approvals: approve.approvals, approvalRecords: approve.approvals, approvers: approve.approvers, push, clock, scheduler, random, audit: parts.audit, source, journal, ...(identity === undefined ? {} : { federation: { identity, minted } }) });
     rotation = opened;
     // KBOX-62: what a crash or the release before left of a deletion is recorded before rotation runs and before anything is served.
     opened.deletion.settle();

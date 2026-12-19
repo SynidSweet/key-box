@@ -471,9 +471,8 @@ const HOST_SOURCE = (entries: readonly PlatformEntry[]) => (real: PlatformSource
   return { ...real, platform: (id) => own.platform(id) ?? real.platform(id) };
 };
 /**
- * A paste task for an `add_key` of a paste-only platform, opened as mission control would. Anthropic's admin key is class master, which
- * `POST /api/keys` refuses (`master_not_issuable`; the master is pasted at setup), so the task is opened with `mark_admin`, as a key the
- * owner holds as admin.
+ * A paste task for an `add_key` of a paste-only platform, opened as mission control would. The task is opened with `mark_admin`, an app key
+ * the owner holds as admin; its value is an ordinary one (KBOX-12, revision 8: an admin-prefixed value is refused for any key but the master).
  */
 const openTask = (w: RoutesWorld, platform: string, name: string, items: string[]): string =>
   w.rotation.paste.open({ action: { kind: 'add_key', platform, name, projects: ['shop'], scope: { items }, mark_admin: true }, requester: { kind: 'token', label: 'mission-control' } }).paste_id;
@@ -490,13 +489,13 @@ async function pasteThrough(w: RoutesWorld, platform: string, name: string, item
 test('KBOX-40 KBOX-12 an Anthropic admin key is pasted through /p/<id>: shape, then the real verifier call, stored as admin (raised by mark_admin)', async (t) => {
   const { api, entry } = await anthropic(t);
   const w = await routesWorld(t, { source: HOST_SOURCE([entry]) });
-  api.admins.add(ADMIN.replace('kbox', 'pstd'));
-  const value = ADMIN.replace('kbox', 'pstd');
+  api.add(ordinary('PSTD'), 'pasted');
+  const value = ordinary('PSTD');
   const refusedShape = await pasteThrough(w, 'anthropic', 'ANTHROPIC_ADMIN', ['read'], `${ADMIN_PREFIX}short-but-sixteen-bytes`);
   assert.equal(refusedShape.status, 422);
   assert.match(refusedShape.body, /bad_shape/);
   assert.deepEqual(api.log, [], 'a bad shape makes no platform call');
-  const wrong = await pasteThrough(w, 'anthropic', 'ANTHROPIC_OTHER', ['read'], ADMIN.replace('kbox', 'nope'));
+  const wrong = await pasteThrough(w, 'anthropic', 'ANTHROPIC_OTHER', ['read'], ordinary('NOPE'));
   assert.equal(wrong.status, 422);
   assert.match(wrong.body, /verifier_rejected/);
   const stored = await pasteThrough(w, 'anthropic', 'ANTHROPIC_ADMIN2', ['read'], value);

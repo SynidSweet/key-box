@@ -4,7 +4,7 @@ import type { PlatformEntry } from '../../ports/platform.ts';
 import type { AdapterHttp } from '../../ports/http.ts';
 import { createAnthropicLister } from './lister.ts';
 import { createAnthropicRetirer } from './retire.ts';
-import { ANTHROPIC_SHAPE, classifyAnthropic } from './shape.ts';
+import { ANTHROPIC_SHAPE, anthropicValueIsMaster, classifyAnthropic } from './shape.ts';
 import { createAnthropicVerifier } from './verifier.ts';
 
 export { createAnthropicLister } from './lister.ts';
@@ -21,6 +21,7 @@ export function createAnthropicEntry(deps: { readonly http: AdapterHttp }): Plat
     keyPageUrl: 'https://platform.claude.com/settings/keys',
     shape: ANTHROPIC_SHAPE,
     classify: classifyAnthropic,
+    valueIsMaster: anthropicValueIsMaster,
     hosts: ['api.anthropic.com'],
     // UNVERIFIED (anthropic.key-page): the console page that makes a key is the one the redirect from console.anthropic.com lands on.
     unverified: ['anthropic.models-verify', 'anthropic.revoked-key-answer', 'anthropic.key-list-status-filter', 'anthropic.key-retire-statuses', 'anthropic.key-formats', 'anthropic.key-page'],

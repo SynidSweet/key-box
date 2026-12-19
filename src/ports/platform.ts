@@ -119,6 +119,11 @@ export interface PlatformEntry {
    * The egress gate lets caller `adapter` reach these and the relay profiles' hosts; caller `relay` reaches relay-profile hosts only.
    */
   readonly hosts?: readonly string[];
+  /**
+   * KBOX-12, KBOX-40 (revision 8): whether a value is of the platform's master kind (Anthropic: the admin prefix). A paste's kind must match its
+   * key's class: only a master takes a master value. An entry without one makes no kind check.
+   */
+  readonly valueIsMaster?: (value: string) => boolean;
   /** The read calls a pasted key may be verified with, by name (KBOX-40): the paste page offers them, `VerifyTarget.hint` names one. Unique `[a-z0-9_]{1,32}` (the registry check). */
   readonly verifyHints?: readonly string[];
   /** KBOX-41: the box's OIDC documents, for a platform that trusts the box's own identity (Google). At most one entry has them. */

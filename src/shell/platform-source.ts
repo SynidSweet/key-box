@@ -43,6 +43,7 @@ const kitOf = (entry: PlatformEntry): PlatformKit => ({
   ...(entry.keyPageUrl === undefined ? {} : { keyPageUrl: entry.keyPageUrl }),
   ...(entry.shape === undefined ? {} : { shape: entry.shape }),
   ...(entry.classify === undefined ? {} : { classify: entry.classify }),
+  ...(entry.valueIsMaster === undefined ? {} : { valueIsMaster: entry.valueIsMaster }),
   ...(entry.location === undefined ? {} : { location: entry.location }),
   ...(entry.locationProver === undefined ? {} : { locationProver: entry.locationProver }),
   ...(entry.retirer === undefined ? {} : { retirer: entry.retirer }),

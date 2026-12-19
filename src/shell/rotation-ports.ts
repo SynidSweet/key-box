@@ -25,6 +25,8 @@ export interface PlatformKit {
   readonly shape?: KeyShape;
   /** The class a paste-only platform states (no issuer); `classifierOf` reads the one class source of a kit. */
   readonly classify?: (scope: Scope, at: KeyLocation) => KeyClass;
+  /** Whether a value is of the platform's master kind (KBOX-12 kind check, revision 8); none: no kind check. */
+  readonly valueIsMaster?: (value: string) => boolean;
   /** The location fields the entry declares (KBOX-57); none: the platform's keys take no location. */
   readonly location?: LocationSchema;
   /** Proves a host-naming location with the key's master before the key is proposed (KBOX-57). */

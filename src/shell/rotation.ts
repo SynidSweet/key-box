@@ -62,6 +62,8 @@ export interface RotationDeps {
   readonly audit: Audit;
   readonly source: PlatformSource;
   readonly checkpoint?: (point: Point) => void | Promise<void>;
+  /** A fixed code for the journal, never a value (the paste's held-value check names a keyref and generation it cannot read). */
+  readonly journal?: (code: string) => void;
   /** KBOX-55: the box's identity and the scanner's sink, once core has both a domain and an audience; a box-made key's proof needs them. */
   readonly federation?: Federation;
 }
@@ -107,7 +109,7 @@ export function openRotation(deps: RotationDeps): Rotation {
   const orchestrator = createOrchestrator({ ...deps.source, store, meta: parts.meta, vault: parts.vault, clock: deps.clock, scheduler: deps.scheduler, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, deletion: deletionDriver, ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }), ...(deps.federation === undefined ? {} : { federation: deps.federation }) });
   const reconciler = createReconciler({ ...deps.source, store, audit: deps.audit, events: parts.events, clock: deps.clock, orchestrator });
   const watch = createProofWatch({ ...deps.source, store, ledgers, vault: parts.vault, audit: deps.audit, clock: deps.clock, scheduler: deps.scheduler });
-  const paste = createPaste({ db: parts.db, approvers: deps.approvers, clock: deps.clock, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, meta: parts.meta, source: deps.source, orchestrator, store });
+  const paste = createPaste({ db: parts.db, approvers: deps.approvers, clock: deps.clock, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, meta: parts.meta, source: deps.source, orchestrator, store, vault: parts.vault, ...(deps.journal === undefined ? {} : { journal: deps.journal }) });
   const deletion = createKeyDelete({ store, ledgers, source: deps.source, vault: parts.vault, meta: parts.meta, approvals: deps.approvalRecords, expireNaming, orchestrator, audit: deps.audit, clock: deps.clock, random: deps.random, ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }) });
   const delivery = { store, vault: parts.vault, audit: deps.audit, events: parts.events, clock: deps.clock };
   const routes = [

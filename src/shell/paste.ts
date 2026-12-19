@@ -1,6 +1,6 @@
 // KBOX-12: the phone paste flow. A paste task is a proposal that sits in the slot of its action (`add_key` or `rotate_key`) and is
 // settled by the owner's paste: the passkey assertion and device-key signature over SHA-256("kbox-v1-paste" || pasteId || actionDigest || nonce)
-// ARE the approval of that one action. The value is checked (16-byte floor, the key's strict shape, the verifier that applies to the key), stored, and never
+// ARE the approval of that one action. The value is checked (16-byte floor, the key's strict shape, its kind, not a value the box holds, the verifier that applies to the key), stored, and never
 // echoed. A task is only in the app: the box sends no link to it.
 import type { DatabaseSync } from 'node:sqlite';
 import type { Audit } from '../ports/audit.ts';
@@ -25,10 +25,12 @@ import { file } from './routes-approve.ts';
 import { parsedRoute, route } from './http.ts';
 import type { Route } from './http.ts';
 import { inTransaction } from './db.ts';
-import { locationOf, newKeyOf } from './new-key.ts';
+import { checkHeld } from './held-values.ts';
+import { classOfKey, keyConfigFor, locationOf, newKeyOf } from './new-key.ts';
 import type { RotationStore } from './rotation-store.ts';
 import type { KeyKind, Verifier } from '../ports/issuer.ts';
-import type { KeyLocation, KeyShape } from '../ports/types.ts';
+import type { KeyClass, KeyLocation, KeyShape } from '../ports/types.ts';
+import type { Vault } from '../ports/vault.ts';
 import type { PasteAction } from './new-key.ts';
 import type { Orchestrator } from './orchestrator.ts';
 import { kindOfStored, kitFor, storedPlacement, verifierFor, verifyTargetOf } from './rotation-ports.ts';
@@ -68,7 +70,11 @@ export interface PasteDeps {
   readonly source: PlatformSource;
   readonly orchestrator: Orchestrator;
   /** Whether a reference is taken, and a stored key's location (KBOX-57). */
-  readonly store: Pick<RotationStore, 'key' | 'keyExists' | 'keyInfo'>;
+  readonly store: Pick<RotationStore, 'key' | 'keyExists' | 'keyInfo' | 'keys' | 'gens'>;
+  /** The duplicate check reads every held generation (revision 8). */
+  readonly vault: Pick<Vault, 'lend' | 'generations'>;
+  /** A fixed code for the journal when a held value cannot be read; never a value. */
+  readonly journal?: (code: string) => void;
 }
 
 export interface PasteView {
@@ -168,11 +174,31 @@ export function createPaste(deps: PasteDeps): Paste {
   /** KBOX-58: no verifier of the platform applies to the task's key, so no paste can ever settle it: the task fails `no_verifier`. */
   const refuseUnverifiable = (id: string, verifier: Verifier | undefined): Verifier => verifier ?? refuse(id, rejected('no_verifier'), 'no_verifier');
 
-  /** The value checks of KBOX-12, in order: the floor, the key's strict shape, the verifier that applies to the key. Names only. */
-  async function checkValue(target: { readonly platform: string; readonly at: KeyLocation; readonly hint: string | undefined }, value: string, shape: KeyShape, verifier: Verifier, kind: KeyKind): Promise<void> {
+  /** The class the task's key has (revision 8, kind check): the stored key's for a rotation, `classOfKey` over the action for a new key. */
+  const classOfTask = (action: PasteAction): KeyClass | undefined => {
+    if (action.kind === 'rotate_key') return deps.store.key(action.keyref)?.class;
+    return classOfKey(keyConfigFor(deps.source, action.platform).classify, action.scope.items, locationOf(action), action.mark_admin === true ? 'admin' : undefined);
+  };
+
+  /** Revision 8, duplicate: the value is not one the vault holds for any key of the platform. `unreadable` refuses `cannot_compare`. */
+  async function refuseHeld(platform: string, value: string, rotating: string | undefined): Promise<void> {
+    const bytes = Uint8Array.from(Buffer.from(value, 'utf8'));
+    try {
+      const held = await checkHeld({ store: deps.store, vault: deps.vault, ...(deps.journal === undefined ? {} : { journal: deps.journal }) }, { platform, value: bytes, ...(rotating === undefined ? {} : { rotating }) });
+      if (held === 'duplicate') throw rejected('duplicate');
+      if (held === 'unreadable') throw rejected('cannot_compare');
+    } finally {
+      bytes.fill(0);
+    }
+  }
+
+  /** The value checks of KBOX-12, in order: the floor, the key's strict shape, kind, duplicate, the verifier that applies to the key. Names only. */
+  async function checkValue(target: { readonly platform: string; readonly at: KeyLocation; readonly hint: string | undefined; readonly klass: KeyClass | undefined; readonly rotating: string | undefined }, value: string, shape: KeyShape, verifier: Verifier, kind: KeyKind, kit: PlatformKit): Promise<void> {
     const { platform, at, hint } = target;
     if (Buffer.byteLength(value, 'utf8') < PASTE_FLOOR_BYTES) throw rejected('too_short');
     if (!matchesShape(shape, value)) throw rejected('bad_shape');
+    if (kit.valueIsMaster !== undefined && target.klass !== undefined && kit.valueIsMaster(value) !== (target.klass === 'master')) throw rejected('wrong_kind');
+    await refuseHeld(platform, value, target.rotating);
     const bytes = Uint8Array.from(Buffer.from(value, 'utf8'));
     const lent = makeLent('paste:1', () => Uint8Array.from(bytes));
     // KBOX-58: a verifier that needs the master gets the one KBOX-57 chooses for the key, resolved now; none chosen, its own answer decides.
@@ -309,7 +335,7 @@ export function createPaste(deps: PasteDeps): Paste {
       const verifier = refuseUnverifiable(id, verifierFor(kit, kind));
       // The verifier is told this paste's hint, else the one stored with the key (a rotation without a new choice).
       const stored = action.kind === 'rotate_key' ? deps.store.keyInfo(action.keyref)?.verifyHint : undefined;
-      await checkValue({ platform, at, hint: verifyHint ?? stored }, value, shape, verifier, kind);
+      await checkValue({ platform, at, hint: verifyHint ?? stored, klass: classOfTask(action), rotating: action.kind === 'rotate_key' ? action.keyref : undefined }, value, shape, verifier, kind, kit);
       const bytes = Uint8Array.from(Buffer.from(value, 'utf8'));
       try {
         const keyref = await execute(action, bytes, verifyHint);

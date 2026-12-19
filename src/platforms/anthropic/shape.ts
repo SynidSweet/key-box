@@ -11,6 +11,9 @@ export const ANTHROPIC_ADMIN_PREFIX = 'sk-ant-admin01-';
  */
 export const ANTHROPIC_SHAPE: KeyShape = { prefix: 'sk-ant-', alphabet: 'base64url', coreLength: { min: 40, max: 256 }, random: true };
 
+/** KBOX-40 (revision 8): a value is of the master kind when it starts `sk-ant-admin`, whatever version follows (a later `admin02` still reads as master). */
+export const anthropicValueIsMaster = (value: string): boolean => value.startsWith('sk-ant-admin');
+
 /** A key pasted with the scope item `admin` is the admin key (master, KBOX-40); any other is ordinary, which is not the box's business (no_issuer). */
 export function classifyAnthropic(scope: Scope): KeyClass {
   const items = scope['items'];
