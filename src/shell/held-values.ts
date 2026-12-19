@@ -29,7 +29,14 @@ const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.leng
 export async function checkHeld(deps: HeldValuesDeps, query: HeldQuery): Promise<HeldVerdict> {
   const { value, rotating } = query;
   if ((query.extra ?? []).some((other) => sameBytes(value, other))) return 'duplicate';
-  for (const head of deps.store.keys()) {
+  let heads: ReturnType<HeldValuesDeps['store']['keys']>;
+  try {
+    heads = deps.store.keys();
+  } catch {
+    deps.journal?.('held_values_unreadable keys');
+    return 'unreadable';
+  }
+  for (const head of heads) {
     if (head.platform !== query.platform) continue;
     const verdict = await checkKey(deps, head.keyref, value, head.keyref === rotating);
     if (verdict !== 'unique') return verdict;
@@ -45,7 +52,13 @@ async function checkKey(deps: HeldValuesDeps, keyref: string, value: Uint8Array,
     deps.journal?.(`held_values_unreadable keyref=${keyref}`);
     return 'unreadable';
   }
-  const rows = deps.store.gens(keyref).map((g) => g.gen);
+  let rows: readonly number[];
+  try {
+    rows = deps.store.gens(keyref).map((g) => g.gen);
+  } catch {
+    deps.journal?.(`held_values_unreadable keyref=${keyref}`);
+    return 'unreadable';
+  }
   const top = rows.reduce((a, b) => Math.max(a, b), 0);
   for (const gen of files) {
     // The leftover of a failed store (put done, row not): never pushed, so the owner may retry with the same value.

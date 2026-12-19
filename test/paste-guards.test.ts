@@ -11,7 +11,7 @@ import type { PlatformEntry } from '../src/ports/platform.ts';
 import type { KeyClass } from '../src/ports/types.ts';
 import { checkHeld } from '../src/shell/held-values.ts';
 import type { HeldValuesDeps } from '../src/shell/held-values.ts';
-import { createDeletionStore } from '../src/shell/deletion-store.ts';
+import { createDeletionStore, isDeleting } from '../src/shell/deletion-store.ts';
 import type { PlatformSource } from '../src/shell/rotation-ports.ts';
 import { adapterHttpTo, bytesOf } from './kit/index.ts';
 import { fakeAnthropic } from './fakes/anthropic-api.ts';
@@ -162,6 +162,7 @@ test('KBOX-12 a paste equal to the value of a key being deleted is refused dupli
   const mine = seedKey(w, { name: 'MINE', class: 'ordinary', gens: [current(ordinary('MINE'))] });
   const id = rotateTask(w, mine);
   createDeletionStore(w.parts.db, w.clock, w.parts.hub).open({ approvalId: 'apr_del', keyref: dying, platform: ANTHROPIC, runId: 'run_del', gen: 1, intentName: 'intent-del' });
+  assert.equal(isDeleting(w.parts.db, dying), true, 'the key is really in its being-deleted state');
   await assertRefused(w, id, held, 'duplicate', storedOf(w, mine));
 });
 
@@ -200,6 +201,14 @@ test('KBOX-12 order: a value of the wrong kind that is also held answers wrong_k
   seedKey(w, { name: 'OTHER', class: 'ordinary', gens: [current(held)] });
   const mine = seedKey(w, { name: 'MINE', class: 'ordinary', gens: [current(ordinary('MINE'))] });
   await assertRefused(w, rotateTask(w, mine), held, 'wrong_kind', storedOf(w, mine));
+});
+
+test('KBOX-12 order: the floor comes before the shape and the shape before the kind (a short wrong-kind value answers too_short, a badly shaped wrong-kind value bad_shape)', async (t) => {
+  const { w } = await world(t);
+  const mine = seedKey(w, { name: 'MINE', class: 'ordinary', gens: [current(ordinary('MINE'))] });
+  const id = rotateTask(w, mine);
+  await assertRefused(w, id, ADMIN_PREFIX.slice(0, 14), 'too_short', storedOf(w, mine));
+  await assertRefused(w, id, `${ADMIN_PREFIX}${'!'.repeat(40)}`, 'bad_shape', storedOf(w, mine));
 });
 
 // --- duplicate: positive controls -----------------------------------------------------------------------------------------------
@@ -376,3 +385,19 @@ test('KBOX-12 held-values: the stored copy is wiped once the comparison is made'
   assert.equal(seen[0]?.every((b) => b === 0), true);
 });
 
+
+test('KBOX-12 held-values: a store that cannot list its keys answers unreadable, the journal line holds no value', async () => {
+  const journal: string[] = [];
+  const deps = held({}, journal);
+  const failing: HeldValuesDeps = { ...deps, store: { ...deps.store, keys: () => { throw new RangeError('db_closed'); } } };
+  assert.equal(await checkHeld(failing, { platform: 'p', value: bytes('secret-value-0009') }), 'unreadable');
+  assert.deepEqual(journal, ['held_values_unreadable keys']);
+});
+
+test('KBOX-12 held-values: a store that cannot list a key\'s generation rows answers unreadable, the journal line names the keyref and no value', async () => {
+  const journal: string[] = [];
+  const deps = held({ 'p/shop/A': { platform: 'p', rows: [1], files: { 1: 'secret-value-0001' } } }, journal);
+  const failing: HeldValuesDeps = { ...deps, store: { ...deps.store, gens: () => { throw new RangeError('db_closed'); } } };
+  assert.equal(await checkHeld(failing, { platform: 'p', value: bytes('secret-value-0009') }), 'unreadable');
+  assert.deepEqual(journal, ['held_values_unreadable keyref=p/shop/A']);
+});
