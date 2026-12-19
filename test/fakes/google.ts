@@ -1,6 +1,6 @@
 // A loopback server that plays the Google hosts the box reaches, as docs/probes/google.md describes them: STS token
 // exchange (`POST /v1/token`, form-encoded, `{error, error_description}` on a 400), IAM Credentials `generateAccessToken` and Cloud Resource
-// Manager `testIamPermissions`. It checks the box's JWT on its own (WebCrypto against the JWKS the test hands it), so a test sees what
+// Manager `testIamPermissions`, and the workload identity provider's `PATCH` (the box's own JWKS upload, KBOX-55). It checks the box's JWT on its own (WebCrypto against the JWKS the test hands it), so a test sees what
 // Google would accept. Reached through `adapterHttpTo(fake)`; the path tells the hosts apart. Run directly, this file does nothing.
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
@@ -36,13 +36,24 @@ export type Override =
   | { readonly kind: 'hang' }
   | { readonly kind: 'cut' };
 
-export type GoogleRoute = 'sts' | 'impersonate' | 'test-permissions' | ApisRoute;
+export type GoogleRoute = 'sts' | 'impersonate' | 'test-permissions' | 'provider-patch' | ApisRoute;
 
 export interface FakeGoogle {
   readonly url: string;
   readonly requests: readonly GoogleRequest[];
   /** The JWKS the pool's provider trusts (Google's view of the box's JWKS). */
   trust(keys: readonly TrustedJwk[]): void;
+  /** The owner's first upload of the box's JWKS (the console's upload field): from here STS takes exactly these keys. The same as `trust`. */
+  ownerUploads(keys: readonly TrustedJwk[]): void;
+  /**
+   * The keys of the last upload the provider's PATCH accepted, as sent (undefined before one). With `uploads: 'hold'` STS takes them only at
+   * `takeUpload()`; with `'apply'` at once.
+   */
+  readonly lastUpload: readonly Readonly<Record<string, unknown>>[] | undefined;
+  /** Makes STS take the last accepted upload (the provider applying it). Throws when none was accepted: a test that calls it expects one. */
+  takeUpload(): void;
+  /** The `kid` of the assertion of every STS request seen so far, in order (undefined when the request carries none that parses). */
+  stsKids(): (string | undefined)[];
   /** The service accounts the federated principal holds Token Creator on. */
   creatorOn(serviceAccounts: readonly string[]): void;
   /** The permissions a service account holds on its project. */
@@ -71,11 +82,17 @@ export interface FakeGoogleOptions {
   readonly issuer: string;
   /** The subject the principal is bound to. */
   readonly subject: string;
+  /** What STS does with an upload the provider's PATCH accepted: `apply` takes it at once (default), `hold` only at `takeUpload()`. */
+  readonly uploads?: 'apply' | 'hold';
 }
 
 const STS = '/v1/token';
 const IMPERSONATE = /^\/v1\/projects\/-\/serviceAccounts\/([^/:]+):generateAccessToken$/;
 const TEST_PERMISSIONS = /^\/v1\/projects\/([^/:]+):testIamPermissions$/;
+/** The scope a token must carry to update a provider (UNVERIFIED, google.iam-scope). */
+const IAM_SCOPE = 'https://www.googleapis.com/auth/iam';
+/** The account that may update the provider: the box's principal may always impersonate it (the owner's grant, KBOX-55). */
+const WIF_ACCOUNT = /^kbox-wif@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/;
 const FEDERATED_PREFIX = 'kbox-test-federated-';
 const SA_TOKEN_PREFIX = 'ya29.kbox-test-sa-';
 
@@ -103,6 +120,10 @@ export async function fakeGoogle(t: Cleanups, options: FakeGoogleOptions): Promi
   const apis = fakeApis();
   const federated = new Set<string>();
   const saTokens = new Map<string, string>();
+  const saScopes = new Map<string, readonly string[]>();
+  let uploaded: readonly Record<string, unknown>[] | undefined;
+  /** The provider's path, from the audience: `/v1/projects/<n>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`. */
+  const providerPath = `/v1/${options.audience.replace('//iam.googleapis.com/', '')}`;
   let planted: string | undefined;
   let issued = 0;
   let lastClaims: Record<string, unknown> | undefined;
@@ -147,7 +168,7 @@ export async function fakeGoogle(t: Cleanups, options: FakeGoogleOptions): Promi
 
   const impersonate = (req: GoogleRequest, res: ServerResponse, serviceAccount: string): void => {
     if (!federated.has(bearer(req))) return json(res, 401, { error: { code: 401, message: `Request had invalid authentication credentials: ${bearer(req)}`, status: 'UNAUTHENTICATED' } });
-    if (!creators.has(serviceAccount)) return json(res, 403, { error: { code: 403, message: 'Permission iam.serviceAccounts.getAccessToken denied', status: 'PERMISSION_DENIED' } });
+    if (!creators.has(serviceAccount) && !WIF_ACCOUNT.test(serviceAccount)) return json(res, 403, { error: { code: 403, message: 'Permission iam.serviceAccounts.getAccessToken denied', status: 'PERMISSION_DENIED' } });
     let body: unknown;
     try {
       body = JSON.parse(req.body);
@@ -160,6 +181,10 @@ export async function fakeGoogle(t: Cleanups, options: FakeGoogleOptions): Promi
     const token = planted ?? `${SA_TOKEN_PREFIX}${issued}`;
     planted = undefined;
     saTokens.set(token, serviceAccount);
+    saScopes.set(
+      token,
+      scope.filter((x): x is string => typeof x === 'string'),
+    );
     return json(res, 200, { accessToken: token, expireTime: '2023-11-14T23:13:20Z' });
   };
 
@@ -173,7 +198,51 @@ export async function fakeGoogle(t: Cleanups, options: FakeGoogleOptions): Promi
     return json(res, 200, holding.length === 0 ? {} : { permissions: holding });
   };
 
+  /** Whether a JWK is public: no private member (RFC 7517 and 7518: `d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`). */
+  const publicKey = (key: unknown): key is Record<string, unknown> =>
+    typeof key === 'object' && key !== null && !Array.isArray(key) && ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'].every((m) => !(m in key));
+
+  /** STS takes these keys from now on. */
+  const apply = (keys: readonly Record<string, unknown>[]): void => {
+    trusted = keys.flatMap((k) =>
+      ['kid', 'kty', 'crv', 'x', 'y'].every((f) => typeof k[f] === 'string') ? [{ kid: String(k['kid']), kty: String(k['kty']), crv: String(k['crv']), x: String(k['x']), y: String(k['y']) }] : [],
+    );
+  };
+
+  /** The provider's PATCH of `oidc.jwksJson`: a bearer minted for `kbox-wif` with the IAM scope, a string holding `{keys}` without a private member. */
+  const providerPatch = (req: GoogleRequest, res: ServerResponse, url: URL): void => {
+    const token = bearer(req);
+    const account = saTokens.get(token) ?? '';
+    const scopes = saScopes.get(token) ?? [];
+    if (!WIF_ACCOUNT.test(account) || scopes.length !== 1 || scopes[0] !== IAM_SCOPE) {
+      return json(res, 403, { error: { code: 403, message: 'Permission iam.workloadIdentityPoolProviders.update denied', status: 'PERMISSION_DENIED' } });
+    }
+    const refused = (): void => json(res, 400, { error: { code: 400, message: 'invalid argument', status: 'INVALID_ARGUMENT' } });
+    if (url.searchParams.get('updateMask') !== 'oidc.jwksJson' || [...url.searchParams.keys()].length !== 1) return refused();
+    let text: unknown;
+    try {
+      const body: unknown = JSON.parse(req.body);
+      const oidc = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)['oidc'] : undefined;
+      text = typeof oidc === 'object' && oidc !== null ? (oidc as Record<string, unknown>)['jwksJson'] : undefined;
+    } catch {
+      return refused();
+    }
+    if (typeof text !== 'string') return refused();
+    let document: unknown;
+    try {
+      document = JSON.parse(text);
+    } catch {
+      return refused();
+    }
+    const keys = typeof document === 'object' && document !== null ? (document as Record<string, unknown>)['keys'] : undefined;
+    if (!Array.isArray(keys) || !keys.every(publicKey)) return refused();
+    uploaded = keys;
+    if (options.uploads !== 'hold') apply(keys);
+    return json(res, 200, { name: `projects/-/locations/global/operations/fake-${requests.length}`, done: true });
+  };
+
   const routeOf = (method: string, pathname: string): GoogleRoute | undefined => {
+    if (method === 'PATCH' && pathname === providerPath) return 'provider-patch';
     if (method === 'POST') return pathname === STS ? 'sts' : IMPERSONATE.test(pathname) ? 'impersonate' : TEST_PERMISSIONS.test(pathname) ? 'test-permissions' : apis.routeOf(method, pathname);
     return apis.routeOf(method, pathname);
   };
@@ -201,6 +270,7 @@ export async function fakeGoogle(t: Cleanups, options: FakeGoogleOptions): Promi
       res.end(override.body);
       return;
     }
+    if (route === 'provider-patch') return providerPatch(req, res, url);
     const apisRoute = apis.routeOf(req.method, url.pathname);
     if (apisRoute !== undefined) {
       const answered = apis.answer(apisRoute, { method: req.method, pathname: url.pathname, query: url.searchParams, body }, saTokens.get(bearer(req)));
@@ -233,6 +303,21 @@ export async function fakeGoogle(t: Cleanups, options: FakeGoogleOptions): Promi
     url: `http://127.0.0.1:${port}`,
     requests,
     trust: (keys) => void (trusted = keys),
+    ownerUploads: (keys) => void (trusted = keys),
+    get lastUpload() {
+      return uploaded;
+    },
+    takeUpload: () => {
+      if (uploaded === undefined) throw new RangeError('kbox-test: takeUpload() with no accepted upload');
+      apply(uploaded);
+    },
+    stsKids: () =>
+      requests
+        .filter((r) => r.path === STS)
+        .map((r) => {
+          const kid = decodeSegment((new URLSearchParams(r.body).get('subject_token') ?? '').split('.')[0] ?? '')['kid'];
+          return typeof kid === 'string' ? kid : undefined;
+        }),
     creatorOn: (sas) => void (creators = new Set(sas)),
     holds: (sa, permissions) => void held.set(sa, permissions),
     override: (route, o) => void (o === undefined ? overrides.delete(route) : overrides.set(route, o)),
@@ -249,6 +334,7 @@ export async function fakeGoogle(t: Cleanups, options: FakeGoogleOptions): Promi
     reset: () => {
       requests.length = 0;
       overrides.clear();
+      uploaded = undefined;
       apis.reset();
       planted = undefined;
     },

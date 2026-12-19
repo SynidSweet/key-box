@@ -20,9 +20,12 @@ export const IDENTITY: BoxIdentity = { issuer: 'https://keys.box.example', audie
 export const P1 = 'p-proj1';
 export const P2 = 'p-proj2';
 export const adminOf = (project: string): string => `kbox-keys@${project}.iam.gserviceaccount.com`;
+/** The project of the pool, where `kbox-wif` lives (KBOX-55): the box's `KB_OIDC_PROJECT`. */
+export const WIF_PROJECT = 'p-wif01';
+export const wifAccountOf = (project: string): string => `kbox-wif@${project}.iam.gserviceaccount.com`;
 
-/** A P-256 signing key as the vault holds it (the private scalar, 43 base64url characters), derived from a fixed test seed. */
-function testKey(seed: string): { readonly lent: Lent; readonly jwk: { readonly kid: string; readonly kty: string; readonly crv: string; readonly x: string; readonly y: string } } {
+/** A P-256 signing key as the vault holds it (the private scalar, 43 base64url characters), derived from a fixed test seed; `testKey('1')` is the world's `master`, and its `jwk` is computed here, not by src. */
+export function testKey(seed: string): { readonly lent: Lent; readonly jwk: { readonly kid: string; readonly kty: string; readonly crv: string; readonly x: string; readonly y: string } } {
   const d = createHash('sha256').update(`kbox-test-signing-${seed}`).digest();
   const ecdh = createECDH('prime256v1');
   ecdh.setPrivateKey(d);
@@ -36,6 +39,8 @@ function testKey(seed: string): { readonly lent: Lent; readonly jwk: { readonly 
 export interface GoogleWorld {
   readonly fake: FakeGoogle;
   readonly http: FakeAdapterHttp;
+  /** A second client over the same fake: the one core hands only to the box key's publisher (caller `identity`, KBOX-47). */
+  readonly identityHttp: FakeAdapterHttp;
   readonly clock: FakeClock;
   readonly minter: Minter;
   /** The box's signing key: the platform's master. */
@@ -64,6 +69,7 @@ export async function googleWorld(t: Cleanups, projects: readonly string[]): Pro
   fake.trust([box.jwk]);
   fake.creatorOn(projects.map(adminOf));
   const http = adapterHttpTo(fake);
+  const identityHttp = adapterHttpTo(fake);
   const clock = new FakeClock(NOW);
   const pauses: number[] = [];
   let from = 0;
@@ -71,6 +77,7 @@ export async function googleWorld(t: Cleanups, projects: readonly string[]): Pro
   return {
     fake,
     http,
+    identityHttp,
     clock,
     minter,
     master: box.lent,

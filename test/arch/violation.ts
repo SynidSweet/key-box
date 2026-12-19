@@ -47,6 +47,8 @@ export type ViolationCode =
   | 'verifier-read'
   // KBOX-41: RegistryDeps' keyInfo is read only by the Google minter
   | 'keyinfo-read'
+  // KBOX-47: RegistryDeps' identityHttp is read only by the box key's JWKS publisher
+  | 'identityhttp-read'
 | 'verifier-read'
   // KBOX-51, KBOX-62, KBOX-55: only the proof watch, a deletion and a box-made revoke retire a generation
   | 'retire-writer'
