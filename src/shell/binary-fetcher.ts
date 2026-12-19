@@ -162,7 +162,6 @@ export function createBinaryFetcher(deps: BinaryFetcherDeps): BinaryFetcher {
   /** The member's bytes from the answer into `file`, hashed as written; resolves with the sha256 hex. Everything from the
    * answer to the iteration is attached in one synchronous run, so no error or byte of the answer can come before a listener. */
   const unpack = async (res: IncomingMessage, pin: PinnedBinary, file: PartFile): Promise<string> => {
-    let finished = false;
     try {
       const declared = Number(res.headers['content-length']);
       if (Number.isFinite(declared) && declared > limits.archiveBytes) throw new DownloadRefused('too_large');
@@ -173,9 +172,6 @@ export function createBinaryFetcher(deps: BinaryFetcherDeps): BinaryFetcher {
         if (served > limits.archiveBytes) gunzip.destroy(new DownloadRefused('too_large'));
       });
       res.on('error', (error) => gunzip.destroy(error));
-      res.on('close', () => {
-        if (!res.complete && !finished) gunzip.destroy(new DownloadRefused('truncated'));
-      });
       res.pipe(gunzip);
       const scanner = memberScanner(archiveMember(pin), SCAN_LIMITS);
       const hash = createHash('sha256');
@@ -187,10 +183,7 @@ export function createBinaryFetcher(deps: BinaryFetcherDeps): BinaryFetcher {
             hash.update(bytes);
             await disk(() => file.write(bytes));
           }
-          if (step.kind === 'done') {
-            finished = true;
-            return hash.digest('hex');
-          }
+          if (step.kind === 'done') return hash.digest('hex');
         }
       } catch (error) {
         throw streamRefusal(error);
@@ -198,7 +191,6 @@ export function createBinaryFetcher(deps: BinaryFetcherDeps): BinaryFetcher {
       const last = scanner.end();
       throw new DownloadRefused(last.kind === 'refused' ? last.code : 'archive');
     } finally {
-      finished = true;
       res.destroy();
     }
   };

@@ -290,7 +290,7 @@ export function memberScanner(member: string, limits: ScanLimits): MemberScanner
           }
         }
       }
-      return consumed + at > limits.unpackedBytes ? refuse('too_large') : undefined;
+      return undefined;
     })();
     consumed += chunk.length;
     return step ?? { kind: 'more', data };

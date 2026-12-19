@@ -133,6 +133,14 @@ test('KBOX-6 an archive that unpacks past the unpacked limit before the member e
   assert.equal(scan('caddy', archive, [], { ...LIMITS, unpackedBytes: archive.length }).end, 'done');
 });
 
+test('KBOX-6 the unpacked limit stops a padding-only archive before its end blocks (too_large, not missing) and is counted inside the member too', () => {
+  const bomb = tarOf([{ name: 'pad', body: Buffer.alloc(8192) }]);
+  assert.equal(scan('caddy', bomb, [], { ...LIMITS, unpackedBytes: 8192 }).end, 'refused:too_large');
+  const member = tarOf([{ name: 'caddy', body: Buffer.alloc(2048, 0x43) }]);
+  assert.equal(scan('caddy', member, [], { ...LIMITS, unpackedBytes: 512 + 1000 }).end, 'refused:too_large');
+  assert.equal(scan('caddy', member, [], { ...LIMITS, unpackedBytes: 512 + 2048 }).end, 'done');
+});
+
 test('KBOX-6 a pax path or GNU long name names the next entry: that entry is the member, and an entry whose own field says the member but is renamed is not', () => {
   const viaPax = tarOf([paxFor('caddy'), { name: 'not-it', body: CADDY }]);
   assert.deepEqual(scan('caddy', viaPax), { data: CADDY, end: 'done' });
