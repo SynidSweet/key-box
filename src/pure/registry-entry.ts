@@ -1,5 +1,6 @@
 // KBOX-23: the registry checks that concern an entry as a whole rather than its relay profile.
 import type { PlatformEntry } from '../ports/platform.ts';
+import { CORE_ONLY_HOSTS } from './egress-policy.ts';
 import { isProjectOrigin } from './project-host.ts';
 
 export type EntryFailure =
@@ -9,6 +10,7 @@ export type EntryFailure =
   | 'classify_missing'
   | 'destination_twice'
   | 'bad_host'
+  | 'core_only_host'
   | 'location_field_unknown'
   | 'location_prover_missing'
   | 'project_host_without_location'
@@ -42,7 +44,15 @@ const EXACT_HOST = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,6
 /** A host an adapter's own calls reach: an exact lower-case DNS name, no wildcard, port, path or address literal (KBOX-23, KBOX-47). */
 export const isExactHost = (host: string): boolean => host.length <= 253 && EXACT_HOST.test(host);
 
-export const checkHosts = (entry: PlatformEntry): 'bad_host' | undefined => ((entry.hosts ?? []).every(isExactHost) ? undefined : 'bad_host');
+/**
+ * KBOX-13, KBOX-23, KBOX-47: an entry's `hosts` are exact host names (`bad_host`) and none is a core-only host (`core_only_host`): the egress gate
+ * serves `hosts` to caller `adapter`, and a core-only host is reachable by caller `identity` alone.
+ */
+export const checkHosts = (entry: PlatformEntry): 'bad_host' | 'core_only_host' | undefined => {
+  const hosts = entry.hosts ?? [];
+  if (hosts.some((h) => CORE_ONLY_HOSTS.includes(h))) return 'core_only_host';
+  return hosts.every(isExactHost) ? undefined : 'bad_host';
+};
 
 /** Every host the entries' own adapter calls reach (the egress gate's list for caller `adapter`). */
 export const registryHostsOf = (entries: readonly PlatformEntry[]): string[] => entries.flatMap((e) => [...(e.hosts ?? [])]);

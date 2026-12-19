@@ -18,13 +18,18 @@ import { decodeJsonBody } from '../../pure/schemas.ts';
 import { GoogleError } from './errors.ts';
 import type { GoogleErrorCode } from './errors.ts';
 import { providerOf, signAssertion } from './oidc.ts';
-import { ADMIN_ACCOUNT, GOOGLE_ID, serviceAccount, targetOf } from './scope.ts';
+import { ADMIN_ACCOUNT, GOOGLE_ID, WIF_ACCOUNT, serviceAccount, targetOf } from './scope.ts';
 import { SIGNING_KEYREF } from './signing-key.ts';
 import type { Target } from './scope.ts';
 
 export const STS_HOST = 'sts.googleapis.com';
 export const IAM_CREDENTIALS_HOST = 'iamcredentials.googleapis.com';
 export const CLOUD_PLATFORM = 'https://www.googleapis.com/auth/cloud-platform';
+/**
+ * The scope of the token that updates the workload identity provider (KBOX-55, revision 9): the narrower of the two scopes the reference names
+ * for `providers.patch`. UNVERIFIED (google.iam-scope): that `generateAccessToken` mints it and that the PATCH accepts it.
+ */
+export const IAM_SCOPE = 'https://www.googleapis.com/auth/iam';
 /**
  * The scope of the grant check's own token (KBOX-24): read-only, and it never leaves core. UNVERIFIED (google.generateaccesstoken-scope):
  * that testIamPermissions takes a token of this scope is from Google's documentation, not the probe; if it does not, every check refuses
@@ -43,7 +48,8 @@ const RFC3339_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
  * What a token is minted for. `relay`: the token the relay injects for the key, with the scopes asked, each named by the key's profile, never
  * `cloud-platform`. `grant-check`: the KBOX-24 check's own token for the key, read-only, used inside core. `admin`: the token issuer, lister,
  * verifier and destination calls use inside core, for `kbox-keys` of the project of `at`, which is the stored location core handed the adapter
- * for that call (by convention: the adapter passes it on unchanged), never lent.
+ * for that call (by convention: the adapter passes it on unchanged), never lent. `wif`: the token that updates the provider, for `kbox-wif` of the
+ * pool's project (`BoxIdentity.wifProject`), with `IAM_SCOPE` only; the exchange is signed with the master the caller passes (the current generation).
  */
 export type MintRequest =
   | {
@@ -54,7 +60,8 @@ export type MintRequest =
       readonly profileScopes: readonly string[];
     }
   | { readonly use: 'grant-check'; readonly keyref: string }
-  | { readonly use: 'admin'; readonly at: KeyLocation };
+  | { readonly use: 'admin'; readonly at: KeyLocation }
+  | { readonly use: 'wif' };
 
 export interface MintedToken {
   readonly token: Lent;
@@ -84,8 +91,8 @@ export interface Minter {
   federate(identity: BoxIdentity, key: Lent): Promise<FederatedToken>;
 }
 
-/** The keyref the scanner files the tokens under: the key's own, or the admin account's address. */
-const holderOf = (request: MintRequest, target: Target): string => (request.use === 'admin' ? target.email : request.keyref);
+/** The keyref the scanner files the tokens under: the key's own, or the address of the box's own account (`admin`, `wif`). */
+const holderOf = (request: MintRequest, target: Target): string => (request.use === 'admin' || request.use === 'wif' ? target.email : request.keyref);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -127,6 +134,11 @@ export function createMinter(deps: RegistryDeps): Minter {
       const project = request.at.project;
       if (project === undefined || !GOOGLE_ID.test(project)) throw new GoogleError('bad_location');
       return { target: serviceAccount(project, ADMIN_ACCOUNT), scopes: [CLOUD_PLATFORM] };
+    }
+    if (request.use === 'wif') {
+      const project = identity?.wifProject;
+      if (project === undefined || !GOOGLE_ID.test(project)) throw new GoogleError('identity_unconfigured');
+      return { target: serviceAccount(project, WIF_ACCOUNT), scopes: [IAM_SCOPE] };
     }
     const stored = read(request.keyref);
     if (stored === undefined) throw new GoogleError('no_key_info');

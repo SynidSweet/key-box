@@ -31,6 +31,7 @@ import { createHttpPushTransport } from './shell/push-transport.ts';
 import { openPrivateDatabase } from './shell/private-db.ts';
 import { systemRandom } from './shell/random.ts';
 import { createRegistry } from './platforms/registry.ts';
+import { GOOGLE_ID } from './platforms/google/scope.ts';
 import { createAdapterHttp } from './shell/adapter-http.ts';
 import { createTrustInstaller } from './shell/trust-installer.ts';
 import { createUpdater } from './shell/updater.ts';
@@ -66,6 +67,11 @@ interface Config {
    * the domain it is the box's identity; absent, every mint refuses, so a grant check refuses every grant it applies to (fail closed).
    */
   readonly oidcAudience: string | undefined;
+  /**
+   * KBOX-55 (revision 9): the id of the pool's project, where the account that may update the provider (`kbox-wif`) lives. Read only when the
+   * audience is set (with it unset Google is off and the value is ignored); absent, the box cannot upload its keys (`publish_unconfigured`).
+   */
+  readonly oidcProject: string | undefined;
 }
 
 /** The environment is parsed once, here; the rest of the process takes the typed value. */
@@ -83,7 +89,9 @@ function readConfig(env: NodeJS.ProcessEnv): Config {
   if (domain !== undefined && !DOMAIN_NAME.test(domain)) throw new RangeError('KB_DOMAIN is a lower-case domain name');
   const oidcAudience = env['KB_OIDC_AUDIENCE'];
   if (oidcAudience !== undefined && !/^[\x21-\x7e]{1,255}$/.test(oidcAudience)) throw new RangeError('KB_OIDC_AUDIENCE is printable ASCII without spaces');
-  return { stateDir, socket, lendSocket, domain, staging, installResults, current, oidcAudience };
+  const oidcProject = oidcAudience === undefined ? undefined : env['KB_OIDC_PROJECT'];
+  if (oidcProject !== undefined && !GOOGLE_ID.test(oidcProject)) throw new RangeError('KB_OIDC_PROJECT is a Google project id');
+  return { stateDir, socket, lendSocket, domain, staging, installResults, current, oidcAudience, oidcProject };
 }
 
 const SWEEP_EVERY_MS = 60 * 60_000;
@@ -143,7 +151,7 @@ export async function startCore(env: NodeJS.ProcessEnv, runtime: CoreRuntime = s
   const egress = createLazyEgress(() => registry, loadEgressHosts(runtime.egressHostsFile));
   // Platform adapters register the short-lived values they mint here, so the scanner holds them while they live (KBOX-14).
   const minted = createMintedValues(clock);
-  const identity: BoxIdentity | undefined = config.domain === undefined || config.oidcAudience === undefined ? undefined : { issuer: oidcIssuer(config.domain), audience: config.oidcAudience };
+  const identity: BoxIdentity | undefined = config.domain === undefined || config.oidcAudience === undefined ? undefined : { issuer: oidcIssuer(config.domain), audience: config.oidcAudience, ...(config.oidcProject === undefined ? {} : { wifProject: config.oidcProject }) };
   // The stored-record reader the registry is handed answers nothing until the store is open below, so an early mint fails closed.
   let storedOf: ((keyref: string) => StoredKey | undefined) | undefined;
   // KBOX-55: a mint's exchange that STS accepted proves the box key's current generation. Rotation opens after the registry is built, so the
@@ -151,6 +159,8 @@ export async function startCore(env: NodeJS.ProcessEnv, runtime: CoreRuntime = s
   let provedNow: ((keyref: string) => void) | undefined;
   const registryDeps: RegistryDeps = {
     http: createAdapterHttp({ egress, scheduler }),
+    // KBOX-47: the one client of caller `identity`, built here and handed only to core's registry (the relay's registry is built without it).
+    identityHttp: createAdapterHttp({ egress, scheduler, caller: 'identity' }),
     clock,
     minted,
     keyInfo: (keyref) => storedOf?.(keyref),

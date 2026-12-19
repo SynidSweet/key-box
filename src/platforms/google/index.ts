@@ -2,6 +2,8 @@
 // serves, the grant check, and the box's signing key, which the box makes itself: `boxKey`, with its own class and shape through `kitFor`) and the
 // API-key adapter: the issuer, its lister and verifier, the Secret Manager destination and the relay profile. The adapters are built with
 // `{http, minter}` only, never RegistryDeps, so none can read a stored key's record; each mints the admin token of its call's stored project.
+// The one adapter given the deps is the box key's JWKS publisher (`boxKeyPublisher`, KBOX-55): it needs the box's identity and the identity
+// client, which no other adapter may hold (KBOX-47).
 import type { BoxIdentity, BoxMadeKey, PlatformEntry, RegistryDeps } from '../../ports/platform.ts';
 import type { MintedSink } from '../../ports/minted.ts';
 import type { Lent } from '../../ports/types.ts';
@@ -10,6 +12,7 @@ import type { GoogleErrorCode } from './errors.ts';
 import { APIKEYS_HOST } from './admin.ts';
 import { createGrantCheck, RESOURCE_MANAGER_HOST } from './grant-check.ts';
 import { createIssuer } from './issuer.ts';
+import { createBoxKeyPublisher } from './jwks-publish.ts';
 import { createLister } from './lister.ts';
 import { createMinter, IAM_CREDENTIALS_HOST, STS_HOST } from './minter.ts';
 import type { Minter } from './minter.ts';
@@ -31,6 +34,8 @@ const UNVERIFIED = [
   'google.apikeys-admin-scope',
   'google.apikeys-create-answer',
   'google.apikey-verify-call',
+  'google.provider-patch',
+  'google.iam-scope',
 ] as const;
 
 /**
@@ -98,5 +103,6 @@ export function createGoogleEntry(deps: GoogleDeps): PlatformEntry {
     identity: { discovery: discoveryDocument, jwks: jwksDocument },
     grantCheck: createGrantCheck({ http: deps.http, minter }),
     boxKey: signingKey(minter),
+    boxKeyPublisher: createBoxKeyPublisher(deps, minter),
   };
 }

@@ -372,7 +372,8 @@ export function createRotationStore(db: DatabaseSync, clock: Clock, hub: EventSi
         ).run(
           patch.state ?? before.state,
           patch.waitUntil ?? before.revoke_at,
-          patch.attempts ?? before.attempts,
+          // KBOX-17 (revision 9): the count is the retries of the step the run is in, so a change of state starts it again at 0.
+          patch.attempts ?? (patch.state !== undefined && patch.state !== before.state ? 0 : before.attempts),
           patch.failedStep ?? before.failed_step,
           patch.reasonCode ?? before.reason_code,
           patch.failedNotified === true ? 1 : before.failed_notified,

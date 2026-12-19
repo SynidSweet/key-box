@@ -103,7 +103,7 @@ outside the repo.
   Test kit: `test/kit/adapter-http.ts` `adapterHttpTo(target)` sends each request to a loopback `fakePlatform()`.
 - Relay address (KBOX-13, KBOX-32): `https://<host>/r/<keyref with each "/" written "~">` (`relayAddressOf`, `src/pure/target-parse.ts`).
 - Env names `src/` reads: core `KB_STATE_DIR`, `KB_SOCKET`, `KB_LEND_SOCKET`, `KB_DOMAIN`, `KB_INSTALL_RESULTS`, `KB_CURRENT`,
-  `KB_OIDC_AUDIENCE`; kb-relay `KB_RELAY_SOCKET`, `KB_LEND_SOCKET`, `KB_DOMAIN`; kb-install `KB_STAGING_DIR`, `KB_RELEASES_DIR`,
+  `KB_OIDC_AUDIENCE`, `KB_OIDC_PROJECT`; kb-relay `KB_RELAY_SOCKET`, `KB_LEND_SOCKET`, `KB_DOMAIN`; kb-install `KB_STAGING_DIR`, `KB_RELEASES_DIR`,
   `KB_CURRENT`, `KB_TRUST_FILE`, `KB_CODES_DIR`, `KB_INSTALL_RESULTS`, `KB_BOOT_ID_FILE`, `KB_DOMAIN`, `KB_SYSTEMCTL`, `KB_CORE_SOCKET`,
   `KB_RELAY_SOCKET`, `KB_TIME_OK_FILE` (unset means no gate); kb-code `KB_RUNTIME_CONFIG`, `KB_CODES_DIR`, `KB_BOOT_ID_FILE`,
   `KB_TRUST_FILE`, `KB_DOMAIN`; kb-join `KB_DOMAIN`, `KB_TIME_FLOOR`, `KB_TRUST_FILE`, `KB_TTY`, `KB_STATE_DIR`, `KB_INSTALL_RESULTS`,

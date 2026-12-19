@@ -1,6 +1,7 @@
 // KBOX-51, KBOX-17: the pure parts of the rotation state machine: the order of the steps, the intent name written before any
 // platform call, the grace default, the retry schedule and what proves an old key dead. No I/O: the orchestrator does the work.
 import type { KeyListing } from '../ports/issuer.ts';
+import type { PublishVerdict } from '../ports/platform.ts';
 import type { KeyLocation, PlatformKeyId } from '../ports/types.ts';
 
 /** The steps of a run, in order. `issuing` covers create and store; `grace` is the wait before the old key is switched off. */
@@ -69,6 +70,37 @@ export function afterProof(verdict: ProofVerdict, at: { readonly now: number; re
   const deadline = at.openedAt + 2 * at.leadMs;
   if (at.now >= deadline) return { then: 'fail', code: verdict === 'rejected' ? 'jwks_not_taken' : 'sts_unreachable' };
   return { then: 'retry', inMs: Math.min(retryDelayMs(at.attempt), deadline - at.now) };
+}
+
+/** KBOX-55 (revision 9): the codes a failed upload ends a run with. The first three are an answer retried until the deadline; the last two end the run at once. */
+export type PublishRetried = 'publish_refused' | 'publish_untrusted' | 'publish_unreachable';
+export type PublishFailure = PublishRetried | 'audience_form' | 'publish_unconfigured';
+
+/** After an upload: go on, try again in `inMs` (naming the answer, for the step's audit row), or fail the run. */
+export type PublishNext =
+  | { readonly then: 'continue' }
+  | { readonly then: 'retry'; readonly inMs: number; readonly code: PublishRetried }
+  | { readonly then: 'fail'; readonly code: PublishFailure };
+
+const RETRIED: Readonly<Record<'refused' | 'untrusted' | 'unreachable', PublishRetried>> = {
+  refused: 'publish_refused',
+  untrusted: 'publish_untrusted',
+  unreachable: 'publish_unreachable',
+};
+
+/**
+ * KBOX-55 (revision 9): what the run does with the answer of the box key's JWKS upload. Accepted: go on. A configuration no retry can fix
+ * fails the run at once. Refused, untrusted or unanswered: retried with the KBOX-17 backoff (`attempt` failures so far), never past
+ * `openedAt + leadMs / 2`, which leaves the proof at least half the lead of its own retries before its deadline of `openedAt + 2 × leadMs`;
+ * at or after that time the run fails with the answer's own code.
+ */
+export function afterPublish(verdict: PublishVerdict, at: { readonly now: number; readonly openedAt: number; readonly leadMs: number; readonly attempt: number }): PublishNext {
+  if (verdict === 'ok') return { then: 'continue' };
+  if (verdict === 'audience_form' || verdict === 'publish_unconfigured') return { then: 'fail', code: verdict };
+  const code = RETRIED[verdict];
+  const deadline = at.openedAt + at.leadMs / 2;
+  if (at.now >= deadline) return { then: 'fail', code };
+  return { then: 'retry', inMs: Math.min(retryDelayMs(at.attempt), deadline - at.now), code };
 }
 
 /** What the box saw after a revoke: the verifier's verdict on the old value, or the platform's listing where the key was recorded. */

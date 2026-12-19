@@ -12,7 +12,7 @@ import type { EventLog } from '../ports/events.ts';
 import type { IssuedKey } from '../ports/issuer.ts';
 import type { MetaStore } from '../ports/meta.ts';
 import type { MintedSink } from '../ports/minted.ts';
-import type { BoxIdentity, BoxMadeKey } from '../ports/platform.ts';
+import type { BoxIdentity, BoxKeyPublisher, BoxMadeKey, PublishVerdict } from '../ports/platform.ts';
 import type { Push } from '../ports/push.ts';
 import type { Random } from '../ports/random.ts';
 import type { KeyClass, KeyLocation, Lent } from '../ports/types.ts';
@@ -21,7 +21,7 @@ import { ApiError } from '../pure/errors.ts';
 import { admitDestination, mintValue } from '../pure/class.ts';
 import { sameLocation } from '../pure/location.ts';
 import { ownerEndsLine } from '../pure/words.ts';
-import { afterProof, intentName, nextStep, retryDelayMs } from '../pure/rotation-machine.ts';
+import { afterProof, afterPublish, intentName, nextStep, retryDelayMs } from '../pure/rotation-machine.ts';
 import type { KeyMachine, ProofVerdict, Step } from '../pure/rotation-machine.ts';
 import type { DeletionDriver } from './delete-run.ts';
 import { confirmRevoked, enderOf, revokeAndConfirm } from './revoke-confirm.ts';
@@ -266,7 +266,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     const kit = head === undefined ? undefined : kitFor(deps, head);
     if (head === undefined || info === undefined || kit === undefined) return fail(run, run.state === 'rolling_back' ? 'rollback' : run.state, 'no_adapter');
     // KBOX-55: chosen before any step can ask for a master (a second master of the platform would make every ask `master_ambiguous`).
-    if (kit.boxKey !== undefined) return boxStep(run, head, info, kit.boxKey);
+    if (kit.boxKey !== undefined) return boxStep(run, head, info, kit.boxKey, kit.boxKeyPublisher);
     switch (run.state) {
       case 'issuing':
         return overlapOf(kit) ? issue(run, head, kit) : setNew(run, head, kit);
@@ -769,13 +769,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   /**
    * A run of a box-made key: no platform makes, lists or revokes it, it has no destination, and no step asks for a master (not in rollback,
-   * revoking or promote). Publish, wait, prove, switch: the new generation is pending (published) from `issuing`, the run waits the publish
-   * lead from `verifying`, and `gen_current` moves only after the platform has taken an assertion signed with it.
+   * revoking or promote). Publish, wait, prove, switch: the new generation is pending (listed in the JWKS) from `issuing`, where the platform is
+   * also sent the keys (uploaded; KBOX-55 revision 9), the run waits the publish lead from `verifying`, and `gen_current` moves only after the
+   * platform has taken an assertion signed with it. `revoking` deletes the old value and uploads the keys again, without it.
    */
-  async function boxStep(run: RunRow, head: KeyHead, info: KeyInfo, box: BoxMadeKey): Promise<Next> {
+  async function boxStep(run: RunRow, head: KeyHead, info: KeyInfo, box: BoxMadeKey, publisher: BoxKeyPublisher | undefined): Promise<Next> {
     switch (run.state) {
       case 'issuing':
-        return boxIssue(run, info, box);
+        return boxIssue(run, info, box, publisher);
       case 'verifying':
         return boxVerify(run, box);
       case 'checking':
@@ -785,7 +786,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       case 'grace':
         return graceWait(run);
       case 'revoking':
-        return boxRevoke(run);
+        return boxRevoke(run, head, publisher);
       case 'rolling_back':
         return boxRollBack(run);
       case 'pushing':
@@ -799,8 +800,38 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     }
   }
 
-  /** `issuing`: draw the new value and store it as generation N' `pending`, which the JWKS lists from now on. A value stored before a restart is kept. */
-  async function boxIssue(run: RunRow, info: KeyInfo, box: BoxMadeKey): Promise<Next> {
+  /**
+   * KBOX-55 (revision 9): uploads the keys the box key lists now (generations `pending` and `current`, ascending), each lent, signed for with the
+   * current one. The answer, or undefined when the upload threw (a generation that cannot be lent, a key that does not open): its step_failed row
+   * is written and the caller fails the run `publish_failed`. A kit without a publisher cannot upload: `publish_unconfigured`, with no call.
+   */
+  async function publishKeys(run: RunRow, stepName: string, publisher: BoxKeyPublisher | undefined): Promise<PublishVerdict | undefined> {
+    if (publisher === undefined) return 'publish_unconfigured';
+    const sent: { verdict?: PublishVerdict } = {};
+    const asked = await attempt(
+      run,
+      stepName,
+      async () => {
+        const listed = store.gens(run.keyref).filter((g) => g.status === 'pending' || g.status === 'current');
+        const lent = listed.map((g) => ({ current: g.status === 'current', key: lendOrUndefined(run.keyref, g.gen) }));
+        const keys = lent.flatMap((g) => (g.key === undefined ? [] : [g.key]));
+        const signer = lent.find((g) => g.current)?.key;
+        // Never a shorter upload: a generation that cannot be lent is a throw, so every upload holds the key the box signs with.
+        if (signer === undefined || keys.length !== lent.length) throw new RangeError('a generation the upload lists cannot be lent');
+        sent.verdict = await publisher.publish(keys, signer);
+      },
+      'publish_failed',
+    );
+    return asked.ok ? sent.verdict : undefined;
+  }
+
+  /**
+   * `issuing`: draw the new value and store it as generation N' `pending`, which the JWKS lists from now on. A value stored before a restart is
+   * kept. Then (KBOX-55 revision 9) upload N and N' to the platform, on every pass, a restart's included: an answer other than ok is retried with
+   * the KBOX-17 backoff until `opened_at` + half the lead, and a refusal of the exchange signed with N clears N's proof (the platform no longer
+   * trusts the key the box signs with, so the box stops asking for a rotation each day).
+   */
+  async function boxIssue(run: RunRow, info: KeyInfo, box: BoxMadeKey, publisher: BoxKeyPublisher | undefined): Promise<Next> {
     if (storedNothing(run)) {
       const stored = await attempt(
         run,
@@ -821,7 +852,25 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       await point('stored');
       deps.audit.append({ action: 'key.issued', subject: run.keyref, at: now() });
     }
-    return advance(run, 'issuing');
+    const federation = deps.federation;
+    if (federation === undefined) return fail(run, 'issuing', 'identity_unconfigured');
+    const verdict = await publishKeys(run, 'issuing', publisher);
+    if (verdict === undefined) return fail(run, 'issuing', 'publish_failed');
+    const next = afterPublish(verdict, { now: now(), openedAt: run.openedAt, leadMs: box.publishLeadMs, attempt: run.attempts });
+    switch (next.then) {
+      case 'continue':
+        await point('published');
+        return advance(run, 'issuing');
+      case 'retry':
+        auditStepFailed(run, 'issuing', next.code);
+        store.update(run.runId, { attempts: run.attempts + 1 });
+        later(run.runId, next.inMs);
+        return 'wait';
+      case 'fail':
+        // KBOX-55 "Due only once proven": a provider that no longer trusts the key the box signs with is not asked to approve a rotation each day.
+        if (next.code === 'publish_untrusted' && run.genOld > 0) store.clearProved(run.keyref, run.genOld);
+        return fail(run, 'issuing', next.code);
+    }
   }
 
   /** `verifying`: the stored value opens as a key of its kind. Leaving it starts the publish lead: the wait time is stored with the step. */
@@ -889,14 +938,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   /**
    * `revoking`: N's value is deleted, then N is retired, so it leaves the JWKS. The one exception to KBOX-51 step 10: the box is the only
-   * holder of the private half and no verifier exists to ask, so deleting the value is the key's death.
+   * holder of the private half and no verifier exists to ask, so deleting the value is the key's death. Then (KBOX-55 revision 9) the keys are
+   * uploaded again, N' alone, so N leaves Google's list too: the run is complete only on an accepted upload. Any other answer, or a throw, is
+   * the stall of every revoke (`retryRevoke`: one notice, backoff to an hour); a retry finds N retired and uploads again. A rollback has no call.
    */
-  async function boxRevoke(run: RunRow): Promise<Next> {
-    if (run.genOld > 0) {
+  async function boxRevoke(run: RunRow, head: KeyHead, publisher: BoxKeyPublisher | undefined): Promise<Next> {
+    if (run.genOld > 0 && store.gen(run.keyref, run.genOld)?.status !== 'retired') {
       deps.vault.retire(run.keyref, run.genOld);
       store.setGenStatus(run.keyref, run.genOld, 'retired');
       deps.audit.append({ action: 'key.revoked', subject: run.keyref, at: now() });
     }
+    await point('old_retired');
+    if ((await publishKeys(run, 'revoking', publisher)) !== 'ok') return retryRevoke(run, head, 'issuer');
     deps.audit.append({ action: 'rotation.completed', subject: run.keyref, at: now(), detail: { run_id: run.runId, gen: run.genNew } });
     return advance(run, 'revoking');
   }

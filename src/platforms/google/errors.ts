@@ -16,7 +16,7 @@ export type GoogleErrorCode =
   | 'target_count'
   /** The `sa:` item is not `sa:<project>/<account>` with both parts in Google's id form. */
   | 'target_malformed'
-  /** The `sa:` item names `kbox-keys`, the box's own admin account in every project. */
+  /** The `sa:` item names `kbox-keys` or `kbox-wif`, the box's own accounts in every project (admin calls; the provider's upload). */
   | 'target_reserved'
   /** An admin token was asked for a location that names no project id (KBOX-57). */
   | 'bad_location'

@@ -49,6 +49,7 @@ const kitOf = (entry: PlatformEntry): PlatformKit => ({
   ...(entry.retirer === undefined ? {} : { retirer: entry.retirer }),
   ...(entry.verifyHints === undefined ? {} : { verifyHints: entry.verifyHints }),
   ...(entry.boxKey === undefined ? {} : { boxKey: entry.boxKey }),
+  ...(entry.boxKeyPublisher === undefined ? {} : { boxKeyPublisher: entry.boxKeyPublisher }),
   ...revokedPart(entry),
 });
 

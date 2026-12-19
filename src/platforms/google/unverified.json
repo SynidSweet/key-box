@@ -11,5 +11,7 @@
   "google.must-deny-discovery",
   "google.apikeys-admin-scope",
   "google.apikeys-create-answer",
-  "google.apikey-verify-call"
+  "google.apikey-verify-call",
+  "google.provider-patch",
+  "google.iam-scope"
 ]

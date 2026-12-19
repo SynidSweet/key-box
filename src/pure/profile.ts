@@ -3,6 +3,7 @@
 // check uses the same parse and the same engine, so what the box refuses at startup is exactly what the relay would let through.
 import type { PlatformEntry } from '../ports/platform.ts';
 import type { AllowRule, DenyRule, RelayProfile, SampleRequest } from '../ports/relay-profile.ts';
+import { CORE_ONLY_HOSTS } from './egress-policy.ts';
 import { isProjectOrigin, projectHostOf, projectOfHost, projectRuleHost } from './project-host.ts';
 import { checkDestinationKinds, checkHosts, checkLocationFields, checkLocationProver, checkMasterItems, checkProjectHostLocation, checkShapeSource, checkVerifyHints } from './registry-entry.ts';
 import type { EntryFailure } from './registry-entry.ts';
@@ -271,7 +272,20 @@ function checkSamples(rules: readonly DenyRule[], classify: (sample: SampleReque
   return undefined;
 }
 
+/**
+ * KBOX-13, KBOX-47: whether the profile names a core-only host in any way a request could reach it: as a `fixed` origin host, in a
+ * `host-in-path` list, as the host of an allow rule, or as one label under a `project-host` domain.
+ */
+function namesCoreOnlyHost(profile: RelayProfile): boolean {
+  const named = [...hostsOf(profile), ...profile.allow.map((r) => r.host)];
+  if (named.some((h) => CORE_ONLY_HOSTS.includes(h))) return true;
+  const origin = profile.origin;
+  return isProjectOrigin(origin) && CORE_ONLY_HOSTS.some((h) => projectOfHost(origin, h) !== undefined);
+}
+
 function checkRelay(profile: RelayProfile): RegistryFailure | undefined {
+  // First, before the profile compiles: an allow rule for the host is this failure and not `bad_host`.
+  if (namesCoreOnlyHost(profile)) return 'core_only_host';
   const requestHeaders = profile.requestHeaders.map((h) => h.toLowerCase());
   if (requestHeaders.some((h) => PARTIAL_CONTENT.has(h))) return 'partial_content_header';
   if (requestHeaders.some((h) => RELAY_OWNED_REQUEST.has(h)) || profile.responseHeaders.some((h) => RELAY_OWNED_RESPONSE.has(h.toLowerCase()))) return 'relay_owned_header';

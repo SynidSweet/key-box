@@ -7,9 +7,16 @@ import { projectOfHost } from './project-host.ts';
 import type { ProjectOrigin } from './project-host.ts';
 import type { Parsed } from './schemas.ts';
 
+/**
+ * KBOX-47, KBOX-13: the hosts only core's own `identity` caller may reach (the box key's JWKS upload, KBOX-55). They are listed in
+ * deploy/egress-hosts.json for `identity` (a test pins the two equal), and no relay profile or registry entry may name one: the registry check
+ * refuses it (`core_only_host`), which is what leaves the gate answering `relay` and `adapter` `wrong_caller` for them.
+ */
+export const CORE_ONLY_HOSTS: readonly string[] = ['iam.googleapis.com'];
+
 /** Who makes the call. Adapter hosts serve `relay` and `adapter`; each listed host serves the one caller it names. */
-export type Caller = 'relay' | 'adapter' | 'push' | 'update';
-export type ListedCaller = 'push' | 'update';
+export type Caller = 'relay' | 'adapter' | 'push' | 'update' | 'identity';
+export type ListedCaller = 'push' | 'update' | 'identity';
 
 export interface EgressHost {
   /** A host name, or `*.` and a domain for any name below it. */
@@ -92,7 +99,7 @@ export function parseEgressHosts(raw: unknown): Parsed<readonly EgressHost[]> {
   for (const entry of raw['hosts'] as unknown[]) {
     if (!isRecord(entry) || Object.keys(entry).some((k) => !['host', 'purpose', 'caller'].includes(k))) return refused;
     const { host, purpose, caller } = entry;
-    if (typeof host !== 'string' || !HOST.test(host) || typeof purpose !== 'string' || purpose.length === 0 || (caller !== 'push' && caller !== 'update')) return refused;
+    if (typeof host !== 'string' || !HOST.test(host) || typeof purpose !== 'string' || purpose.length === 0 || (caller !== 'push' && caller !== 'update' && caller !== 'identity')) return refused;
     hosts.push({ host, purpose, caller });
   }
   return { ok: true, value: hosts };

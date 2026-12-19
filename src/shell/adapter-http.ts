@@ -1,4 +1,4 @@
-// KBOX-23, KBOX-47, KBOX-14: the adapter HTTP client over the egress gate. Caller `adapter`; the socket comes from the gate and from
+// KBOX-23, KBOX-47, KBOX-14: the adapter HTTP client over the egress gate. Caller `adapter` (or `identity` for the one client core gives only the box key's publisher); the socket comes from the gate and from
 // nowhere else (no agent: `createConnection` is honoured only without one). One connection per call, never reused. No redirect is followed. A failure is an `HttpTransportError` with a fixed
 // code: neither it nor anything here carries a request header, a body or a host, and nothing is written to a log or the audit.
 import { request as httpRequest } from 'node:http';
@@ -14,6 +14,8 @@ export interface AdapterHttpDeps {
   readonly egress: Egress;
   /** Sets the call's deadline. */
   readonly scheduler: Scheduler;
+  /** The caller the gate judges the host for: `adapter` (the default), or `identity` for core's one client of the host only it may reach (KBOX-47). */
+  readonly caller?: 'adapter' | 'identity';
   /** Defaults to `HTTP_BODY_CAP_BYTES`. */
   readonly bodyCapBytes?: number;
 }
@@ -110,7 +112,7 @@ export function createAdapterHttp(deps: AdapterHttpDeps): AdapterHttp {
       let socket: Duplex | undefined;
       try {
         try {
-          socket = await deps.egress.open('adapter', url, abort.signal);
+          socket = await deps.egress.open(deps.caller ?? 'adapter', url, abort.signal);
         } catch (error) {
           // The port rejects only with HttpTransportError: a gate failure that is not a refusal is still "no connection".
           throw new HttpTransportError(passed ? 'timeout' : error instanceof EgressRefused ? refusalCode(error) : 'unreachable');

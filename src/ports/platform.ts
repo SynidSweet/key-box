@@ -33,12 +33,34 @@ export interface BoxMadeKey {
 }
 
 /**
+ * KBOX-55 (revision 9): what the platform answered the upload of the box key's public keys. `ok`: taken (the answer is not polled; the proof
+ * after the lead is the check). `refused`: the platform understood and said no (a missing role, a bad request). `untrusted`: the token
+ * exchange signed with the current generation was refused, so the platform no longer trusts the key the box signs with. `unreachable`: no
+ * usable answer. `audience_form` and `publish_unconfigured`: the box's own configuration cannot make the call; nothing was sent.
+ */
+export type PublishVerdict = 'ok' | 'refused' | 'untrusted' | 'unreachable' | 'audience_form' | 'publish_unconfigured';
+
+/**
+ * KBOX-55 (revision 9): makes the platform's copy of the box key's public keys equal to `keys`. Given only to the box key's own kit
+ * (`kitFor`), never to another key's. A key that cannot be turned into a public key is a throw, never a shorter upload.
+ */
+export interface BoxKeyPublisher {
+  /** `keys`: the generations to list, ascending, each lent. `signer`: the current generation, which signs the exchange the upload is authorised by. */
+  publish(keys: readonly Lent[], signer: Lent): Promise<PublishVerdict>;
+}
+
+/**
  * KBOX-41: the box's own OIDC identity, from core's configuration: who it says it is (`https://<host>`, an identifier only) and the audience its
  * assertions are for (the platform's federation, for Google the workload identity provider). The adapter checks the audience's form.
  */
 export interface BoxIdentity {
   readonly issuer: string;
   readonly audience: string;
+  /**
+   * KBOX-55 (revision 9): the id of the project of the federation's pool, where the account that may update the provider lives (Google:
+   * `kbox-wif@<project>`). Absent: the box cannot upload its keys. The adapter checks its form.
+   */
+  readonly wifProject?: string;
 }
 
 /** KBOX-41: the two documents core serves for a platform that trusts the box's own identity, on the pages port. */
@@ -132,6 +154,8 @@ export interface PlatformEntry {
   readonly grantCheck?: GrantCheck;
   /** KBOX-55: the master this platform's keys depend on that the box makes itself; it never reads `issuer`, nor `issuer` it. */
   readonly boxKey?: BoxMadeKey;
+  /** KBOX-55 (revision 9): how the box key's public keys reach the platform; `kitFor` gives it to the box key's kit only. */
+  readonly boxKeyPublisher?: BoxKeyPublisher;
   /** KBOX-26: the platform's named operations (Vercel: createProject, setDomain, setTeamSetting), run with its master. */
   readonly operations?: VercelOperations;
   /** KBOX-26: whether a team setting and its value pass the closed list and the setting's value parser; the proposal asks it before an approval opens. */
@@ -186,6 +210,11 @@ export interface RegistryDeps {
    * (the arch check `key info reads`): every other adapter is handed a location or a stored id by core, never a keyref.
    */
   readonly keyInfo?: (keyref: string) => StoredKey | undefined;
+  /**
+   * KBOX-47 (revision 9): the client of caller `identity`, the only one the gate lets reach the host of the box key's upload. Core passes it, the
+   * relay never; only the Google publisher reads it (the arch check `identity http reads`).
+   */
+  readonly identityHttp?: AdapterHttp;
   /**
    * KBOX-55: told the keyref of the box-made key a mint's exchange was signed with, each time the platform accepted it; core marks that key's
    * current generation proven. A rotation's proof (`BoxMadeKey.prove`) is not reported here: the run marks the generation it proved. The

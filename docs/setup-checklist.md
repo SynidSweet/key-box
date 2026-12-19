@@ -34,6 +34,7 @@ The APIs `apikeys.googleapis.com`, `cloudresourcemanager.googleapis.com`, `iamcr
 1. In the workload identity pool's provider, set the **issuer** to the box's Tailscale name as the box's own page shows it, with `https://` in front. Keep the audience as it is.
 2. **First upload of the JWKS.** On your phone, on the box's own page, download the keys file (`/.well-known/jwks.json` on the pages port), then upload it into the provider in the Google Cloud console. Never from a file an agent prepared: an agent's file would let agents act as the box at Google. If the console has no upload field, use the APIs Explorer form for the provider on your phone (UNVERIFIED: U7).
 3. If a provider already trusted the old box's name, edit that same provider in this one form. The old box's key stops working when you save.
+4. **So the box can upload its keys itself (KBOX-55).** In the project that holds the pool, make a service account named `kbox-wif`. Give the box's pool principal the Service Account Token Creator role on that account. Make a custom role holding only the permission `iam.workloadIdentityPoolProviders.update` and grant it to `kbox-wif`, on the pool's project. Then set `KB_OIDC_PROJECT` beside the audience to that project's id. Without it the box cannot upload and a rotation of its key stops with a card.
 
 After that the box uploads each new key itself, one day before it switches.
 

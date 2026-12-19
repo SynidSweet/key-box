@@ -2,7 +2,7 @@
 // test stops the process. Adapters register these when they are built (the adapter units).
 import type { DestinationKit } from '../ports/destination.ts';
 import type { Issuer, KeyKind, KeyLister, LocationProver, Retirer, Verifier, VerifyTarget } from '../ports/issuer.ts';
-import type { BoxMadeKey } from '../ports/platform.ts';
+import type { BoxKeyPublisher, BoxMadeKey } from '../ports/platform.ts';
 import type { KeyClass, KeyLocation, KeyShape, Lent, LocationSchema, PlatformId, Scope } from '../ports/types.ts';
 import type { Vault } from '../ports/vault.ts';
 import type { Step } from '../pure/rotation-machine.ts';
@@ -41,6 +41,11 @@ export interface PlatformKit {
    */
   readonly boxKey?: BoxMadeKey;
   /**
+   * KBOX-55 (revision 9): how the box key's public keys reach the platform. Like `boxKey`, on the platform's kit it says the platform takes
+   * them; the box key's own kit (`kitFor`) holds it and no other key's kit does. A box key's kit without one cannot publish.
+   */
+  readonly boxKeyPublisher?: BoxKeyPublisher;
+  /**
    * KBOX-62: the revoked evidence that counts (the entry's `revokedEvidence` whose probe is proven and whose call exists): the verifier's
    * statuses that mean revoked, and whether a complete listing proves it. None: a deletion cannot be confirmed on this platform.
    */
@@ -71,9 +76,9 @@ export const boxKeyrefOf = (platform: PlatformId, box: Pick<BoxMadeKey, 'name'>)
 export function kitFor(source: Pick<PlatformSource, 'platform'>, key: KeyOf): PlatformKit | undefined {
   const kit = source.platform(key.platform);
   if (kit?.boxKey === undefined) return kit;
-  const { boxKey, ...platformKit } = kit;
+  const { boxKey, boxKeyPublisher, ...platformKit } = kit;
   if (key.keyref !== boxKeyrefOf(key.platform, boxKey)) return platformKit;
-  return { boxKey, shape: boxKey.shape, classify: () => 'master' };
+  return { boxKey, ...(boxKeyPublisher === undefined ? {} : { boxKeyPublisher }), shape: boxKey.shape, classify: () => 'master' };
 }
 
 /** A platform kit whose keys are made on the phone (KBOX-12, KBOX-34): no issuer, or an issuer that says `paste`. The question `add_key` asks of a platform. */
@@ -218,9 +223,10 @@ export function revokeMasterOf(
  * Where the process may be stopped in a test: after a key is created and before it is stored (`issued`), after it is stored and before the
  * step is persisted (`stored`), after a push and before its receipt (`pushed`), after each receipt, after an overlap:false platform took the
  * new value and before its receipt (`taken`), after a redeploy started and before it is ready (`redeployed`), after a rollback removed the
- * new value from a destination (`removed`), after each step is persisted.
+ * new value from a destination (`removed`), after each step is persisted. KBOX-55 (revision 9): after the box key's keys were uploaded in `issuing`
+ * and before the step is persisted (`published`), and after the old generation was retired in `revoking` and before its retire upload (`old_retired`).
  */
-export type Point = 'issued' | 'stored' | 'pushed' | 'receipt' | 'taken' | 'redeployed' | 'removed' | Step | DeletePoint;
+export type Point = 'issued' | 'stored' | 'pushed' | 'receipt' | 'taken' | 'redeployed' | 'removed' | 'published' | 'old_retired' | Step | DeletePoint;
 
 /** KBOX-62: where a deletion may be stopped: after its open, its end calls, its first verdict, its confirmation, its vault loop and its erase. */
 export type DeletePoint = 'delete_opened' | 'delete_end_called' | 'delete_dead_seen' | 'delete_confirmed' | 'delete_vault_retired' | 'delete_erased';

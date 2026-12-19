@@ -75,8 +75,9 @@ type Route = readonly [method: string, host: string, route: string];
 /** The code-running hosts: each could run the caller's code with the box's project authority, so none is reachable (a request to any is denied by host). */
 const CODE_HOSTS = ['run', 'cloudfunctions', 'cloudbuild', 'compute', 'appengine', 'cloudscheduler', 'cloudtasks', 'workflows', 'eventarc'] as const;
 
+// `iam.googleapis.com` is not here and in no host list of this profile: it is the one host of the box key's JWKS upload, reached by core's caller
+// `identity` alone (KBOX-47), so no relay profile may name it (KBOX-13, KBOX-59). The gate answers the relay `wrong_caller` for it.
 const DENIED: readonly (readonly [id: string, routes: readonly Route[]])[] = [
-  ['iam', [['POST', api('iam'), '/v1/projects/p/serviceAccounts/sa1/keys']]],
   ['iamcredentials', [['POST', api('iamcredentials'), '/v1/projects/-/serviceAccounts/x@p.iam.gserviceaccount.com:generateAccessToken']]],
   ['sts', [['POST', api('sts'), '/v1/token']]],
   ['oauth2', [['POST', api('oauth2'), '/token']]],
