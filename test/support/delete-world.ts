@@ -122,6 +122,10 @@ export interface DeleteWorldOptions {
   readonly checkpoint?: (point: Point) => void | Promise<void>;
   /** The fake entry makes this master itself (KBOX-55). */
   readonly boxKey?: BoxMadeKey;
+  /** Fields that replace the fake entry's own (the spare control of KBOX-72, another evidence). */
+  readonly fake?: Partial<PlatformEntry>;
+  /** Fields that replace the paste-only entry's own. */
+  readonly pasted?: Partial<PlatformEntry>;
 }
 
 export interface DeleteWorld extends World {
@@ -175,6 +179,7 @@ export async function deleteWorld(t: TestContext, options: DeleteWorldOptions = 
     revokedEvidence: evidence,
     unverified: options.unproven === true ? [EVIDENCE_PROBE] : [],
     ...(options.boxKey === undefined ? {} : { boxKey: options.boxKey }),
+    ...options.fake,
   };
   const pasted: PlatformEntry = {
     id: PASTED,
@@ -183,6 +188,7 @@ export async function deleteWorld(t: TestContext, options: DeleteWorldOptions = 
     classify: byItems,
     revokedEvidence: evidence,
     unverified: options.unproven === true ? [EVIDENCE_PROBE] : [],
+    ...options.pasted,
   };
   const registry = [fake, pasted];
   const seen: Point[] = [];
