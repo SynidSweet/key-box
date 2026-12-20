@@ -29,6 +29,8 @@ import { createDeletionDriver } from './delete-run.ts';
 import { createDeletionStore } from './deletion-store.ts';
 import { createKeyDelete } from './key-delete.ts';
 import type { KeyDelete } from './key-delete.ts';
+import { createSpareStore } from './spare-store.ts';
+import type { SpareStore } from './spare-store.ts';
 import { createRotationStore } from './rotation-store.ts';
 import type { KeyHead, RotationStore } from './rotation-store.ts';
 import { createsByPaste, isPasteSource as pasteSource, kitFor, overlapOf, proposalRefusal, rotatesByPaste as pasteRotation } from './rotation-ports.ts';
@@ -70,6 +72,8 @@ export interface RotationDeps {
 
 export interface Rotation {
   readonly store: RotationStore;
+  /** KBOX-68: the spare key pool's store, beside the rotation store; its settling rows were returned to held before this was handed out. */
+  readonly spares: SpareStore;
   readonly orchestrator: Orchestrator;
   readonly reconciler: Reconciler;
   /** KBOX-51 step 10 as amended: the proof watch, the one exit from `grace` for a rotated generation. */
@@ -100,6 +104,9 @@ export function openRotation(deps: RotationDeps): Rotation {
   const { parts } = deps;
   const store = createRotationStore(parts.db, deps.clock, parts.hub);
   const ledgers = createDeletionStore(parts.db, deps.clock, parts.hub);
+  const spares = createSpareStore(parts.db, deps.clock, parts.vault);
+  // KBOX-68: a settling spare's job died with the previous process; it is back in the pool before the first tick.
+  spares.returnSettling();
   /** KBOX-62: a key being deleted takes no other action: every pending approval and paste task naming it expires. */
   const expireNaming = (keyref: string): void => {
     deps.approvalRecords.expireNaming(keyref);
@@ -260,6 +267,7 @@ export function openRotation(deps: RotationDeps): Rotation {
 
   return {
     store,
+    spares,
     orchestrator,
     reconciler,
     watch,

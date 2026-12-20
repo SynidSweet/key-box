@@ -7,6 +7,7 @@ import type { EventSignal } from '../ports/events.ts';
 import { ApiError } from '../pure/errors.ts';
 import { inTransaction } from './db.ts';
 import { insertEvent } from './events.ts';
+import { proveSparesIn } from './spare-store.ts';
 
 export type LedgerOutcome = 'erased' | 'abandoned';
 
@@ -28,7 +29,7 @@ export interface Ledger {
 /** The tables that keep naming a key after its erase: the ledger (by text, no REFERENCES). */
 export const KEPT_TABLES = ['key_deletions'] as const;
 /** The tables the erase deletes the key's rows from, in this order (receipts before their runs, `keys` last). */
-export const ERASED_TABLES = ['rotation_receipts', 'rotation_runs', 'rotation_gens', 'rotation_keys', 'deliveries', 'destinations', 'grants', 'allow_rules', 'keys'] as const;
+export const ERASED_TABLES = ['rotation_receipts', 'rotation_runs', 'rotation_gens', 'rotation_keys', 'deliveries', 'destinations', 'grants', 'allow_rules', 'key_spares', 'keys'] as const;
 
 interface LedgerStored {
   readonly approval_id: string;
@@ -104,9 +105,10 @@ export interface DeletionStore {
   setDeadSeen(runId: string, at: number | null): void;
   /**
    * The second verdict proved the batch dead: in one transaction each of its generations is `retired`, the first verdict cleared and, when
-   * `last` (no live generation is left), `confirmed_at` set.
+   * `last` (no live generation is left), `confirmed_at` set. The optional last argument lists dead spares (`seq`) proven in the same
+   * transaction (KBOX-73); none by default.
    */
-  retireBatch(keyref: string, runId: string, gens: readonly number[], last: boolean): void;
+  retireBatch(keyref: string, runId: string, gens: readonly number[], last: boolean, spares?: readonly number[]): void;
   /** Sets `confirmed_at` with no generation to retire (none was live). */
   confirm(runId: string): void;
   /**
@@ -174,8 +176,9 @@ export function createDeletionStore(db: DatabaseSync, clock: Clock, hub: EventSi
     setDeadSeen(runId, at) {
       write(() => void db.prepare('UPDATE key_deletions SET dead_seen_at = ? WHERE run_id = ?').run(at, runId));
     },
-    retireBatch(keyref, runId, gens, last) {
+    retireBatch(keyref, runId, gens, last, spares = []) {
       write(() => {
+        proveSparesIn(db, clock.now(), keyref, spares);
         for (const gen of gens) db.prepare("UPDATE rotation_gens SET status = 'retired' WHERE keyref = ? AND gen = ?").run(keyref, gen);
         db.prepare('UPDATE key_deletions SET dead_seen_at = NULL, confirmed_at = CASE WHEN ? THEN ? ELSE confirmed_at END WHERE run_id = ?').run(last ? 1 : 0, clock.now(), runId);
         keyChanged(keyref);

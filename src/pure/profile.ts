@@ -10,6 +10,7 @@ import type { EntryFailure } from './registry-entry.ts';
 import { compileTemplate, matchTemplate, queryFits } from './rule-match.ts';
 import type { Template } from './rule-match.ts';
 import { HTTP_METHODS } from './schemas.ts';
+import { SPARES_ROOT } from './spares.ts';
 import { canonicalPath, canonicalQuery, parseRelayTarget, relayAddressOf } from './target-parse.ts';
 import type { QueryPair, RelayTarget } from './target-parse.ts';
 
@@ -256,6 +257,7 @@ export type RegistryFailure =
   | EntryFailure
   | 'reveal_once_without_lister'
   | 'duplicate_platform'
+  | 'reserved_platform'
   | 'platform_mismatch';
 
 export type RegistryCheck = { readonly ok: true } | { readonly ok: false; readonly code: RegistryFailure; readonly platform: string };
@@ -322,6 +324,7 @@ export function checkRegistry(entries: readonly PlatformEntry[]): RegistryCheck 
   for (const entry of entries) {
     if (seen.has(entry.id)) return { ok: false, code: 'duplicate_platform', platform: entry.id };
     seen.add(entry.id);
+    if (entry.id === SPARES_ROOT) return { ok: false, code: 'reserved_platform', platform: entry.id };
     const code = checkEntry(entry);
     if (code !== undefined) return { ok: false, code, platform: entry.id };
   }

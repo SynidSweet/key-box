@@ -27,6 +27,31 @@ export const META_MIGRATIONS: readonly Migration[] = [
       ended_at INTEGER
     ) STRICT`,
   ],
+  // 4: the spare key pool (KBOX-68). It names its key by text and holds no REFERENCES: the release before this one erases a key with
+  // `DELETE FROM keys` under foreign keys, which a reference would make fail while spare rows exist (KBOX-56, KBOX-6).
+  [
+    `CREATE TABLE key_spares (
+      keyref TEXT NOT NULL,
+      seq INTEGER NOT NULL CHECK (seq >= 1),
+      status TEXT NOT NULL CHECK (status IN ('held', 'settling', 'claimed', 'taken', 'dead', 'proven')),
+      platform_key_id TEXT,
+      platform_state TEXT NOT NULL DEFAULT 'active' CHECK (platform_state IN ('active', 'inactive', 'unknown')),
+      expires_at INTEGER,
+      paste_id TEXT NOT NULL,
+      pasted_at INTEGER NOT NULL,
+      run_id TEXT,
+      taken_gen INTEGER,
+      dead_code TEXT,
+      dead_seen_at INTEGER,
+      changed_at INTEGER NOT NULL,
+      PRIMARY KEY (keyref, seq),
+      CHECK (status <> 'claimed' OR run_id IS NOT NULL),
+      CHECK (status <> 'taken' OR taken_gen IS NOT NULL),
+      CHECK (status <> 'dead' OR dead_code IS NOT NULL)
+    ) STRICT`,
+    "CREATE UNIQUE INDEX key_spares_one_live_id ON key_spares (platform_key_id) WHERE platform_key_id IS NOT NULL AND status IN ('held', 'settling', 'claimed')",
+    'CREATE INDEX key_spares_by_run ON key_spares (run_id) WHERE run_id IS NOT NULL',
+  ],
 ];
 
 /** The private database's. */

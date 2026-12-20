@@ -1,0 +1,63 @@
+// KBOX-68: the spare key pool, the parts that need no database: the vault ref, the closed sets, the take order, the usable test and the transition table.
+
+/** The first segment of every spare's vault ref. The registry refuses a platform called this, so no key's own ref can collide with a spare's. */
+export const SPARES_ROOT = 'spares';
+/** A key holds at most this many spares in `held`, `settling` or `claimed`. */
+export const POOL_MAX = 10;
+/** One signed submit imports at most this many values. */
+export const SPARES_PER_SUBMIT = 10;
+/** A spare must outlive the key's grace by this much to be worth taking (KBOX-71). */
+export const SPARE_MARGIN_MS = 2 * 24 * 60 * 60 * 1000;
+
+export const SPARE_STATUSES = ['held', 'settling', 'claimed', 'taken', 'dead', 'proven'] as const;
+export type SpareStatus = (typeof SPARE_STATUSES)[number];
+export const PLATFORM_STATES = ['active', 'inactive', 'unknown'] as const;
+export type PlatformState = (typeof PLATFORM_STATES)[number];
+export const DEAD_CODES = ['absent', 'refused', 'verifier_rejected', 'expired', 'archived', 'inactive_outside', 'duplicate', 'lost', 'key_deleting', 'key_gone'] as const;
+export type DeadCode = (typeof DEAD_CODES)[number];
+
+/** The spare statuses that count toward `POOL_MAX`. */
+export const IN_POOL: readonly SpareStatus[] = ['held', 'settling', 'claimed'];
+
+/** The vault ref of a key's spares; the generation slot is the spare's `seq`. The one place it is composed. */
+export const spareRef = (keyref: string): string => `${SPARES_ROOT}/${keyref}`;
+
+/** The status a transition starts from, with the column that guards it (a claimed row's run, a taken row's generation). */
+export type Expect = { readonly status: 'held' | 'settling' | 'dead' } | { readonly status: 'claimed'; readonly runId: string } | { readonly status: 'taken'; readonly takenGen: number };
+/** The status a transition lands in, with the column that status needs. */
+export type Target =
+  | { readonly status: 'held' | 'settling' | 'proven' }
+  | { readonly status: 'claimed'; readonly runId: string }
+  | { readonly status: 'taken'; readonly takenGen: number }
+  | { readonly status: 'dead'; readonly code: DeadCode };
+
+const MOVES: Readonly<Record<SpareStatus, readonly SpareStatus[]>> = {
+  held: ['settling', 'claimed', 'dead'],
+  settling: ['held', 'dead'],
+  claimed: ['held', 'taken', 'dead'],
+  taken: ['held'],
+  dead: ['proven'],
+  proven: [],
+};
+
+/** Whether KBOX-68 lists the transition `from` to `to`. */
+export const mayMove = (from: SpareStatus, to: SpareStatus): boolean => MOVES[from].includes(to);
+
+interface Orderable {
+  readonly seq: number;
+  readonly expiresAt: number | null;
+}
+
+/** KBOX-71 (b): earliest `expires_at` first, none last, then `seq`. */
+export function takeOrder(a: Orderable, b: Orderable): number {
+  if (a.expiresAt !== b.expiresAt) {
+    if (a.expiresAt === null) return 1;
+    if (b.expiresAt === null) return -1;
+    return a.expiresAt - b.expiresAt;
+  }
+  return a.seq - b.seq;
+}
+
+/** KBOX-68, KBOX-71: only a `held` spare is usable, and one expiring inside the key's grace plus 2 days never is. */
+export const usable = (spare: { readonly status: string; readonly expiresAt: number | null }, now: number, graceMs: number): boolean =>
+  spare.status === 'held' && (spare.expiresAt === null || spare.expiresAt >= now + graceMs + SPARE_MARGIN_MS);
