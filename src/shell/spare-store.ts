@@ -72,9 +72,11 @@ export interface Rebind {
   readonly expiresAt: number | null;
 }
 
+export type RebindOutcome = 'bound' | 'moved' | 'id_live';
+
 export interface SpareStore {
   /**
-   * One transaction: the row (status `held`, `seq` one past the highest of any status), then its value file; a throwing vault rolls the row back.
+   * The row (status `held`, `seq` one past the highest of any status) commits in its own transaction, then the value file is written; a throwing vault has the row deleted in a second one and the error rethrown.
    * `rejected` `pool_full` at `POOL_MAX` live spares; `conflict` `spare_id_live` when a live spare already holds the platform key id.
    */
   insert(input: NewSpare): Spare;
@@ -85,13 +87,19 @@ export interface SpareStore {
   claim(keyref: string, runId: string, graceMs: number): Spare | undefined;
   /** One compare-and-set; true when the row moved. A transition KBOX-68 does not list throws `RangeError`. */
   transition(keyref: string, seq: number, from: Expect, to: Target): boolean;
-  /** Sets the platform key id, state and expiry of a row still in `status` (the settle job's and the binding's write). */
-  rebind(keyref: string, seq: number, status: 'held' | 'settling', to: Rebind): boolean;
+  /**
+   * KBOX-73: binds a platform key id, state and expiry by one compare-and-set on `held` with no id yet. `bound`; `moved` when the row is not
+   * `held` and unbound (it changed, or is bound already), left unchanged; `id_live` when the unique live-id index refuses the id, the row left unbound and unchanged.
+   */
+  rebind(keyref: string, seq: number, to: Rebind): RebindOutcome;
   /** Sets or clears the first dead verdict of a `dead` row. */
   markDeadSeen(keyref: string, seq: number, at: number | null): boolean;
   /** Start-up, before the first tick: every `settling` row (its job died with the process) is `held` with `platform_state` `unknown`. Answers how many. */
   returnSettling(): number;
 }
+
+/** Only the unique live-id index's refusal: its message names the one column; a primary-key refusal names `keyref, seq`. */
+const isLiveIdRefusal = (error: unknown): boolean => error instanceof Error && /UNIQUE constraint failed: key_spares\.platform_key_id\b/i.test(error.message);
 
 const spareMoved = (): ApiError => new ApiError('conflict', 'spare_moved');
 
@@ -158,7 +166,8 @@ export function createSpareStore(db: DatabaseSync, clock: Clock, vault: Vault): 
     get: read,
     list: readAll,
     insert(input) {
-      return inTransaction(db, () => {
+      // KBOX-68 write order: the row commits first, then the value file is written; a crash leaves a row without a file, never a file without a row.
+      const row = inTransaction(db, () => {
         const now = clock.now();
         const live = IN_POOL.map(() => '?').join(', ');
         const held = (db.prepare(`SELECT count(*) AS n FROM key_spares WHERE keyref = ? AND status IN (${live})`).get(input.keyref, ...IN_POOL) as { n: number }).n;
@@ -169,15 +178,20 @@ export function createSpareStore(db: DatabaseSync, clock: Clock, vault: Vault): 
             "INSERT INTO key_spares (keyref, seq, status, platform_key_id, platform_state, expires_at, paste_id, pasted_at, changed_at) VALUES (?, ?, 'held', ?, ?, ?, ?, ?, ?)",
           ).run(input.keyref, seq, input.platformKeyId ?? null, input.platformState ?? 'active', input.expiresAt ?? null, input.pasteId, now, now);
         } catch (error) {
-          if (error instanceof Error && /UNIQUE/i.test(error.message)) throw new ApiError('conflict', 'spare_id_live');
+          if (isLiveIdRefusal(error)) throw new ApiError('conflict', 'spare_id_live');
           throw error;
         }
-        // The row is inserted before the file is written (KBOX-68 write order); a throwing vault rolls the row back.
-        vault.put(spareRef(input.keyref), seq, input.value);
         const stored = read(input.keyref, seq);
         if (stored === undefined) throw new RangeError('a spare row was inserted and is not there');
         return stored;
       });
+      try {
+        vault.put(spareRef(input.keyref), row.seq, input.value);
+      } catch (error) {
+        inTransaction(db, () => db.prepare('DELETE FROM key_spares WHERE keyref = ? AND seq = ?').run(row.keyref, row.seq));
+        throw error;
+      }
+      return row;
     },
     claim(keyref, runId, graceMs) {
       return inTransaction(db, () => {
@@ -190,16 +204,18 @@ export function createSpareStore(db: DatabaseSync, clock: Clock, vault: Vault): 
       });
     },
     transition: (keyref, seq, from, to) => inTransaction(db, () => moveIn(db, clock.now(), keyref, seq, from, to)),
-    rebind: (keyref, seq, status, to) =>
-      inTransaction(
-        db,
-        () =>
-          Number(
-            db
-              .prepare('UPDATE key_spares SET platform_key_id = ?, platform_state = ?, expires_at = ?, changed_at = ? WHERE keyref = ? AND seq = ? AND status = ?')
-              .run(to.platformKeyId, to.platformState, to.expiresAt, clock.now(), keyref, seq, status).changes,
-          ) === 1,
-      ),
+    rebind: (keyref, seq, to) =>
+      inTransaction(db, () => {
+        try {
+          const changes = db
+            .prepare("UPDATE key_spares SET platform_key_id = ?, platform_state = ?, expires_at = ?, changed_at = ? WHERE keyref = ? AND seq = ? AND status = 'held' AND platform_key_id IS NULL")
+            .run(to.platformKeyId, to.platformState, to.expiresAt, clock.now(), keyref, seq).changes;
+          return Number(changes) === 1 ? 'bound' : 'moved';
+        } catch (error) {
+          if (isLiveIdRefusal(error)) return 'id_live';
+          throw error;
+        }
+      }),
     markDeadSeen: (keyref, seq, at) =>
       inTransaction(db, () => Number(db.prepare("UPDATE key_spares SET dead_seen_at = ?, changed_at = ? WHERE keyref = ? AND seq = ? AND status = 'dead'").run(at, clock.now(), keyref, seq).changes) === 1),
     returnSettling: () =>

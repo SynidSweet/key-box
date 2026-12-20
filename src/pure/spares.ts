@@ -60,4 +60,4 @@ export function takeOrder(a: Orderable, b: Orderable): number {
 
 /** KBOX-68, KBOX-71: only a `held` spare is usable, and one expiring inside the key's grace plus 2 days never is. */
 export const usable = (spare: { readonly status: string; readonly expiresAt: number | null }, now: number, graceMs: number): boolean =>
-  spare.status === 'held' && (spare.expiresAt === null || spare.expiresAt >= now + graceMs + SPARE_MARGIN_MS);
+  spare.status === 'held' && (spare.expiresAt === null || spare.expiresAt > now + graceMs + SPARE_MARGIN_MS);
