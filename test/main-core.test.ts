@@ -18,6 +18,7 @@ import type { StartedCore } from '../src/main-core.ts';
 import { openCore } from '../src/shell/core.ts';
 import type { PlatformSource } from '../src/shell/rotation-ports.ts';
 import { createRotationStore } from '../src/shell/rotation-store.ts';
+import { createSpareStore } from '../src/shell/spare-store.ts';
 import { createLendClient } from '../src/shell/lend-socket.ts';
 import { REGISTRY } from '../src/platforms/registry.ts';
 import { FakePlatformWorld } from './fakes/platform.ts';
@@ -419,4 +420,37 @@ test('KBOX-58 KBOX-33 core scores each key of the share file under its own shape
 
 test('KBOX-23 the platform the adapter-less fixtures above use (nosuch) has no registry entry, so they keep meaning "no adapter"', () => {
   assert.deepEqual(REGISTRY.filter((e) => e.id === 'nosuch'), []);
+});
+
+test('KBOX-70 KBOX-14 core as the service wires it withholds a spare value its box holds, one whose key is gone included, from a relay response', async (t) => {
+  const pass = newToken(seededRandom(3));
+  const held = 'HeldSpareValueOnlyCoreHolds0123456789abcd';
+  const gone = 'GoneSpareValueOnlyCoreHolds0123456789abcd';
+  const w = await started(t, {
+    lend: true,
+    registry: PROJECT_REGISTRY,
+    seed: ({ meta, db, vault, clock }) => {
+      meta.addMachine({ label: 'laptop', scope: 'relay', tokenSha256: hashToken(pass), enrolledAt: clock.now() });
+      meta.putKey({ ...adminRow('spareown01'), platform: 'projplat', name: 'SPARE_KEY' });
+      vault.put('spareown01', 1, Buffer.from('CurrentValueOnlyCoreHolds0123456789abcd'));
+      meta.putGrant('spareown01', 'laptop');
+      const spares = createSpareStore(db, clock, vault);
+      spares.insert({ keyref: 'spareown01', value: Buffer.from(held), pasteId: 'paste-held' });
+      const seq = spares.insert({ keyref: 'nokeyhere01', value: Buffer.from(gone), pasteId: 'paste-gone' }).seq;
+      spares.transition('nokeyhere01', seq, { status: 'held' }, { status: 'dead', code: 'key_gone' });
+    },
+  });
+  const cuts = async (text: string): Promise<boolean> => {
+    const opened = await createLendClient(w.lendSocket).scan({ op: 'scan', token_hash: hashToken(pass), keyref: 'spareown01' });
+    assert.ok(opened.ok);
+    try {
+      const step = await opened.session.feed(Buffer.from(`{"echo":"${text}"}`));
+      return step.kind === 'hit' || (await opened.session.end()).kind === 'hit';
+    } finally {
+      opened.session.close();
+    }
+  };
+  assert.equal(await cuts(held), true, 'a held spare');
+  assert.equal(await cuts(gone), true, 'a key_gone spare');
+  assert.equal(await cuts('SomeOtherValueNobodyHolds0123456789abcdefgh'), false, 'control: a value the box does not hold');
 });

@@ -18,10 +18,12 @@ import { FRAME_BYTES, FRAME_END, acceptedMessage, refusalMessage, scanStepMessag
 import type { LendRefusal, LendRequest, RelayAuditRow } from '../pure/lend-protocol.ts';
 import { createResponseScanner, parseCredentialShapes } from '../pure/scanner.ts';
 import type { CredentialShapes, ResponseScanner } from '../pure/scanner.ts';
+import { spareRef } from '../pure/spares.ts';
 import { findTokenHash } from '../pure/tokens.ts';
 import type { LendHandler, LendSession } from './lend-socket.ts';
 import type { MintedValues } from './minted-values.ts';
 import type { GenRow } from './rotation-store.ts';
+import type { SpareRow } from './spare-rows.ts';
 
 export interface LendCoreDeps {
   readonly meta: MetaStore;
@@ -46,6 +48,11 @@ export interface LendCoreDeps {
    * status. Absent where nothing rotates: the current generation and the one before it.
    */
   readonly generations?: (keyref: string) => readonly Pick<GenRow, 'gen' | 'status'>[];
+  /**
+   * KBOX-70: every spare row that is not `proven`, whatever its key's state; the scanner holds the value of each whose file the vault has.
+   * Absent where no spare pool is wired: the held set is the keys' generations and the minted values only.
+   */
+  readonly spares?: () => readonly SpareRow[];
 }
 
 type Checked<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: LendRefusal };
@@ -143,16 +150,24 @@ export function createLendHandler(deps: LendCoreDeps): LendHandler {
     return [key.gen_current, ...rows.filter((r) => (r.status === 'grace' || r.status === 'pending') && r.gen !== key.gen_current).map((r) => r.gen)];
   };
 
-  /** The forms of every live value: the current generation of each key and every one that may still work, and the minted values. */
+  /** Adds the forms of one stored value; a value no form can be built of is journalled, one not stored (yet, or any more) adds nothing. */
+  const addForms = async (all: Form[], ref: string, gen: number): Promise<void> => {
+    const stored = await storedForms(ref, gen);
+    if (stored.kind === 'forms') all.push(...stored.forms);
+    else if (stored.kind === 'unbuildable') deps.journal('forms_unbuildable');
+  };
+
+  /**
+   * The forms of every live value: the current generation of each key and every one that may still work, the minted values, and (KBOX-70)
+   * every spare the store lists, read afresh at each scan so a row written or proven since the last one is followed. A spare is read at
+   * `spareRef(keyref)` and its `seq`, whether or not its key exists.
+   */
   const heldForms = async (): Promise<readonly Form[]> => {
     const all: Form[] = [...deps.minted.forms()];
     for (const key of deps.meta.snapshot().keys) {
-      for (const gen of liveGenerations(key)) {
-        const stored = await storedForms(key.keyref, gen);
-        if (stored.kind === 'forms') all.push(...stored.forms);
-        else if (stored.kind === 'unbuildable') deps.journal('forms_unbuildable');
-      }
+      for (const gen of liveGenerations(key)) await addForms(all, key.keyref, gen);
     }
+    for (const spare of deps.spares?.() ?? []) await addForms(all, spareRef(spare.keyref), spare.seq);
     return all;
   };
 

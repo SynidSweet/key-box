@@ -41,6 +41,7 @@ import { createPlatformSource } from './shell/platform-source.ts';
 import { deletingKeyrefs, isDeleting } from './shell/deletion-store.ts';
 import { openRotation } from './shell/rotation.ts';
 import { createRotationStore, readKeyInfo } from './shell/rotation-store.ts';
+import { liveSpareRows } from './shell/spare-rows.ts';
 import { createAllowRuleActions, createKeyActions } from './shell/key-executors.ts';
 import { createVercelOps, vercelRoutes } from './shell/vercel-routes.ts';
 import { kindOfStored, kitFor } from './shell/rotation-ports.ts';
@@ -294,7 +295,7 @@ export async function startCore(env: NodeJS.ProcessEnv, runtime: CoreRuntime = s
   });
   await server.listen(config.socket);
   const lend = createLendServer(
-    createLendHandler({ meta: parts.meta, tokens: approve?.tokens.tokenStore ?? parts.meta, vault: parts.vault, audit: parts.audit, events: parts.events, registry, shapes: loadCredentialShapes(), clock, minted, journal, locationOf: (keyref) => readKeyInfo(parts.db, keyref)?.location, deleting: (keyref) => isDeleting(parts.db, keyref), ...(rotationStore === undefined ? {} : { generations: (keyref: string) => rotationStore.gens(keyref) }) }),
+    createLendHandler({ meta: parts.meta, tokens: approve?.tokens.tokenStore ?? parts.meta, vault: parts.vault, audit: parts.audit, events: parts.events, registry, shapes: loadCredentialShapes(), clock, minted, journal, locationOf: (keyref) => readKeyInfo(parts.db, keyref)?.location, deleting: (keyref) => isDeleting(parts.db, keyref), spares: () => liveSpareRows(parts.db), ...(rotationStore === undefined ? {} : { generations: (keyref: string) => rotationStore.gens(keyref) }) }),
     journal,
   );
   if (config.lendSocket === undefined) journal('no_lend_socket');

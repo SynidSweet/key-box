@@ -53,6 +53,8 @@ export interface LendWorld {
 /** `generations`: the rotation store's view the scanner chooses generations by (KBOX-14); absent, as where nothing rotates. */
 export interface LendWorldOptions {
   readonly generations?: LendCoreDeps['generations'];
+  /** The spare rows the scanner holds the values of (KBOX-70); absent, as where no spare pool is wired. */
+  readonly spares?: LendCoreDeps['spares'];
 }
 
 export async function lendWorld(t: TestContext, registry: readonly PlatformEntry[] = TEST_REGISTRY, options: LendWorldOptions = {}): Promise<LendWorld> {
@@ -76,6 +78,7 @@ export async function lendWorld(t: TestContext, registry: readonly PlatformEntry
     locationOf: (keyref) => readKeyInfo(core.db, keyref)?.location,
     deleting: (keyref) => isDeleting(core.db, keyref),
     ...(options.generations === undefined ? {} : { generations: options.generations }),
+    ...(options.spares === undefined ? {} : { spares: options.spares }),
   });
   const server = createLendServer(handler);
   const socket = join(dir, 'lend.sock');
