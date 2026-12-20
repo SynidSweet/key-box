@@ -296,14 +296,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const auditStepFailed = (run: RunRow, stepName: string, code: string): void =>
     deps.audit.append({ action: 'rotation.step_failed', subject: run.keyref, at: now(), detail: { run_id: run.runId, step: stepName, code } });
 
-  async function attempt(run: RunRow, stepName: string, work: () => Promise<void>, code: string): Promise<Outcome> {
+  async function attempt(run: RunRow, stepName: string, work: () => Promise<void>, code: string, audit = true): Promise<Outcome> {
     try {
       await work();
       return { ok: true };
     } catch (error: unknown) {
       // The process stopping (a test) is not a failed step: the drive ends there.
       if (error instanceof Stopped) throw error;
-      auditStepFailed(run, stepName, code);
+      if (audit) auditStepFailed(run, stepName, code);
       return { ok: false, code };
     }
   }
@@ -803,7 +803,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   /**
    * KBOX-55 (revision 9): uploads the keys the box key lists now (generations `pending` and `current`, ascending), each lent, signed for with the
    * current one. The answer, or undefined when the upload threw (a generation that cannot be lent, a key that does not open): its step_failed row
-   * is written when `audited` (the retire audits only the first pass of its step, `run.attempts === 0`: the first throw records its cause once, later throws are caught without a row) and the caller fails the run `publish_failed`. A kit without a publisher cannot upload: `publish_unconfigured`, with no call.
+   * is written only when `audited` (the retire audits only the first pass of its step, `run.attempts === 0`: the first throw records its cause once, later throws return undefined without a row) and the caller fails the run `publish_failed`. A kit without a publisher cannot upload: `publish_unconfigured`, with no call.
    */
   async function publishKeys(run: RunRow, stepName: string, publisher: BoxKeyPublisher | undefined, audited: boolean): Promise<PublishVerdict | undefined> {
     if (publisher === undefined) return 'publish_unconfigured';
@@ -817,18 +817,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (signer === undefined || keys.length !== lent.length) throw new RangeError('a generation the upload lists cannot be lent');
       sent.verdict = await publisher.publish(keys, signer);
     };
-    if (audited) {
-      const asked = await attempt(run, stepName, upload, 'publish_failed');
-      return asked.ok ? sent.verdict : undefined;
-    }
-    // A later retire pass: the cause was recorded on the first, so a throw adds no row; `retryRevoke` keeps the stall.
-    try {
-      await upload();
-    } catch (error: unknown) {
-      if (error instanceof Stopped) throw error;
-      return 'unreachable'; // an error result: the retire is not confirmed, so the caller retries
-    }
-    return sent.verdict;
+    // A later retire pass is not audited: the cause was recorded on the first, so a throw adds no row; `retryRevoke` keeps the stall.
+    const asked = await attempt(run, stepName, upload, 'publish_failed', audited);
+    return asked.ok ? sent.verdict : undefined;
   }
 
   /**
