@@ -157,7 +157,7 @@ Only `held` is usable. `platform_state` is what the box last knew of the key at 
 
 **Write order** (one rule for every writer): the row is inserted before its file is written. A spare's file is deleted only on one of three paths: a `taken` spare whose generation now holds the value (`KBOX-71`); a `proven` one (`KBOX-73`: by the proof, or by the sweep after a crash between the proof's transaction and the delete); or the erase (`KBOX-74`). Because of this order, a crash can leave a row without a file (`KBOX-73` marks it `dead` `lost`), but never a file without a row, which no watcher would see.
 
-**Limits.** `POOL_MAX = 10`: a key holds at most 10 spares in `held`, `settling` or `claimed`. `SPARES_PER_SUBMIT = 10` (see `KBOX-69` for the owner decision this number waits on).
+**Limits.** `POOL_MAX = 10`: a key holds at most 10 spares in `held`, `settling` or `claimed`. `SPARES_PER_SUBMIT = 10` (owner decision 1, accepted on 2026-12-20; see `KBOX-69`).
 
 **Module and transactions.** `src/shell/spare-store.ts` holds every SQL statement that reads or writes `key_spares`. `src/pure/spares.ts` owns `spareRef`, the order in which spares are taken, the usable test and the share labels. The store has two faces, following the existing code:
 - `SpareStore`, built by the box's production wiring from the same `meta.db`, beside the rotation store. Each of its methods changes only `key_spares` (insert, claim, release, the settle job's and daily check's writes, the rebind, the proof, the sweep's marks, the start-up return) and opens its own write transaction (`inTransaction`, `src/shell/db.ts:140-150`), as every store method does.
@@ -187,7 +187,7 @@ Test (`test/spare-store.test.ts`, `test/migrations-v4.test.ts`, new files):
 
 **`KBOX-69` Adding spares: one paste task, several values.** Source: decided here; `KBOX-7`, `KBOX-12`.
 
-**The action.** `add_spares {keyref}` is the 17th kind of `KBOX-53`, and it is paste-only. `src/pure/actions.ts` exports `PASTE_ONLY_KINDS = ['add_spares']`. `PROPOSAL_ROUTE_KINDS` leaves every paste-only kind out, so `POST /api/proposals` refuses `add_spares` as it refuses any kind outside that list. No approval executor is wired for it, and it never has an approval row. Its slot is `add_spares` with the key as subject. A paste task of this kind is the approval of adding spares to that one key. It is one action: it adds values to one key. One signed submit may import up to `SPARES_PER_SUBMIT` admin values of that key; this amends `KBOX-7`, which names importing an admin key as an action that needs an approval. **If the owner refuses that amendment, `SPARES_PER_SUBMIT` becomes 1** (each value its own signed submit) and nothing else in this section changes.
+**The action.** `add_spares {keyref}` is the 17th kind of `KBOX-53`, and it is paste-only. `src/pure/actions.ts` exports `PASTE_ONLY_KINDS = ['add_spares']`. `PROPOSAL_ROUTE_KINDS` leaves every paste-only kind out, so `POST /api/proposals` refuses `add_spares` as it refuses any kind outside that list. No approval executor is wired for it, and it never has an approval row. Its slot is `add_spares` with the key as subject. A paste task of this kind is the approval of adding spares to that one key. It is one action: it adds values to one key. One signed submit may import up to `SPARES_PER_SUBMIT` admin values of that key; this amends `KBOX-7`, which names importing an admin key as an action that needs an approval. **If the owner refuses that amendment, `SPARES_PER_SUBMIT` becomes 1** (each value its own signed submit) and nothing else in this section changes. The owner accepted it on 2026-12-20 (see "Owner decisions" at the end of this revision).
 
 **Who opens it.** Either of two callers:
 - `POST /api/spares {keyref}` (scope `control`, `KBOX-34`), answering `202 {paste_task_id}`. Refusals, checked in this order: unknown key `not_found`; then `rejected` with `no_pool` (not paste-source, or box-made), `pool_class` (not `admin`), `no_verifier` (`KBOX-58`: no verifier applies), `key_deleting` (an open deletion or a pending `delete_key`) or `pool_full` (already `POOL_MAX` in the pool). Slot conflicts answer as `KBOX-7` does.
@@ -539,6 +539,15 @@ Test (`test/spare-delete.test.ts`, `test/checklist-spares.test.ts`, new files; `
 | `probe-rev6` | `KBOX-42` for `KBOX-72`'s six ids | `spare-inactive`; the owner present | Not a headless unit. The owner runs the probe script with a real Admin API key and throwaway keys; the results go into `docs/probes/anthropic.md` and each proven id leaves `unverified.json` in the same commit. Until then the box runs on the safe default above. |
 
 No build unit edits a pre-existing test other than `retire-rev6-pins`. Every new test goes in a new file, and new fakes go in new files under `test/fakes/`. Mission control's amendments are its own spec.
+
+**Owner decisions.** On 2026-12-20 the owner accepted all seven decisions this revision put to them, as recommended, so the section stands as written:
+1. One signed submit imports up to `SPARES_PER_SUBMIT` (10) admin values of one key (`KBOX-69`, the `KBOX-7` row). The "if the owner refuses" fallback to 1 does not apply.
+2. A master key has no pool (`pool_class`, `KBOX-68`).
+3. The sizes stand: `POOL_MAX` 10, `LOW_WATER` 2, `LOW_WATER_GAP` 30 days, `SPARE_DEATHS_PER_RUN` 2.
+4. Inactive storage turns on by itself once `KBOX-72`'s probes pass, with no opt-in per key.
+5. When a key's spares run out during a rotation, the paste is asked after `KBOX-52`'s 24-hour wait, not at once (`pool_exhausted`).
+6. There is no kind that ends a key's pool (`end_spares`). It is built later only if the owner asks for it.
+7. Devbox looks for a spare only once it is taken, as its pending generation (`KBOX-70`, as amended in revision 8). Held and dead spares are watched by the box's relay scanner alone.
 
 ---
 

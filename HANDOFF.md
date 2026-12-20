@@ -5,8 +5,8 @@ is left): this file and the code are the channels. REWRITE it (never append) whe
 
 ## Where things stand
 
-Release v2 is tag `v2` (`e1960a1`); main has moved on since: the journeys, the release download, spec revisions 6 to 8. All spec units
-are built except `google-jwks`, revision 8's `paste-guards` and `pending-watch`, and revision 6's pool units (see Remaining). Release v2 is the box on a Raspberry Pi 3 B+
+Release v2 is tag `v2` (`e1960a1`); main has moved on since: the journeys, the release download, `pending-watch`, spec revisions 6 to 9.
+All spec units are built except `google-jwks` (revision 9), revision 8's `paste-guards`, and revision 6's pool units (see Remaining). Release v2 is the box on a Raspberry Pi 3 B+
 (1 GB, arm64, Ubuntu Server 24.04 raspi image) reached over Tailscale at `keybox.tail09a879.ts.net`: phone pages on `https://<host>:8443`,
 machine API and relay on `https://<host>` (443). The owner has not done the first boot yet; nothing has run on the real Pi.
 
@@ -35,7 +35,8 @@ recorded `failed` / `interrupted` with one `box.notice` and never re-run, except
 `delete_key`, which resume themselves (`RESUMES_ITSELF`, `src/shell/approve-core.ts`).
 
 Spec: `docs/spec.md` (Revision 5 is the Pi and Tailscale move, KBOX-63..67; Revision 6 the spare key pool for Anthropic and Stripe,
-KBOX-68..74; Revision 7 the release asset host; Revision 8 the paste guards and watched pending values; units: the Build units table at
+KBOX-68..74; Revision 7 the release asset host; Revision 8 the paste guards and watched pending values; Revision 9 the box key's JWKS
+upload to Google, which settles `google-jwks`; units: the Build units table at
 the end for the earlier revisions, and each later revision's own list in its section). Setup guide for the owner:
 `docs/setup-checklist.md`. The lane that built v2 (`api-keys-design`) handed over on 2026-11-17; its design
 (`briefs/pi-tailnet.spec.md`, cited by the spec as "design 3.x") and unit verdicts are in `/home/petter/.local/share/lanes/key-box/`,
@@ -131,13 +132,17 @@ outside the repo.
 
 ## Remaining
 
-1. Spec revision 8's units, before any real key goes on the box: `paste-guards` (KBOX-12, KBOX-40: a paste is refused `wrong_kind` or
-   `duplicate` before the verifier, through the new `src/shell/held-values.ts`) and `pending-watch` (KBOX-14, KBOX-33: `pending`
-   generations are watched by the relay scanner and listed in the share file). Without them, pasting a key's current value ends the key
-   every destination uses, an Anthropic admin key passes as an app key, and a pushed value is unwatched until promote. Revision 6's pool
-   units (KBOX-68..74) come after them and wait for the owner's answers to revision 6's decisions.
-2. `google-jwks` (KBOX-41, KBOX-47, KBOX-55) with its own S-795 retirement unit `retire-jwks-served`; Google stays off until then. The
-   local branch `unit/google-a` is an earlier attempt at the identity half, superseded by `google-a` on main (`5ccedfe`); do not build on it.
+1. Spec revision 8's `paste-guards`, before any real key goes on the box (KBOX-12, KBOX-40: a paste is refused `wrong_kind` or
+   `duplicate` before the verifier, through the new `src/shell/held-values.ts`). Without it, pasting a key's current value ends the key
+   every destination uses, and an Anthropic admin key passes as an app key. Built and reviewed on local branch `unit/paste-guards`, not on
+   main yet. Revision 6's pool units (KBOX-68..74) come next: the owner accepted all seven of revision 6's decisions on 2026-12-20 (the
+   "Owner decisions" paragraph at the end of revision 6). `spare-store` with `retire-rev6-pins` commit A is being built on local branch
+   `int/spare-store`; the order of the rest is revision 6's units table.
+2. `google-jwks` (revision 9: KBOX-13, KBOX-17, KBOX-41, KBOX-47, KBOX-55, KBOX-59) with its S-795 retirement unit
+   `retire-jwks-served`; Google stays off until both reach main. Built and reviewed on local branch `int/google-jwks`, not on main yet.
+   The real provider PATCH and its `auth/iam` scope are UNVERIFIED (`google.provider-patch`, `google.iam-scope`) until a real Google
+   project exists. The local branch `unit/google-a` is an earlier attempt at the identity half, superseded by `google-a` on main
+   (`5ccedfe`); do not build on it.
 3. After the owner's first boot: read `GET /api/bootstrap-facts` once (`bench`, `bench.over`; any `update.*` item over budget is settled
    before any key is pasted), and confirm what only the real Pi shows: the Tailscale certificate through Caddy's `get_certificate
    tailscale`, chrony NTS time from a cold clock and chrony held until then, the radios soft-blocked through `/sys/class/rfkill`,
@@ -165,7 +170,8 @@ outside the repo.
    never on a real phone's browser and passkey; findings of the unit verdicts that no fix commit names are in the verdict files.
 8. Tidy: `ports/platform.ts` carries Vercel-only types (`operations?`, `vetSetting?`) on the generic `PlatformEntry`. Google: a disabled
    key is still DELETEd once by the sweep; the Secret Manager destination `remove` throws `remove_unsupported`.
-   `README.md` still says "no code yet".
+   `README.md` still says "no code yet". `MetaShareSourceDeps.boxMade` is dead since `pending-watch` (every pending generation is
+   listed now) but still set at `src/main-core.ts:264` and `test/box-key.test.ts:496`.
 
 ## Decisions
 
@@ -223,6 +229,10 @@ outside the repo.
 
 ## Recent
 
+- `pending-watch` (`8c9fc27`..`70c4766`): the relay scanner (`liveGenerations`, `src/shell/lend-core.ts`) and the share file
+  (`src/shell/share-source.ts`) watch every `pending` generation, and a pending `putGen` writes one `key.changed` (KBOX-14, KBOX-33).
+  One pre-existing test changed by the orchestrator's ruling, a disclosed forced flip: `test/box-key.test.ts`'s share test also lists
+  another key's pending generation. Spec revision 9 (`f9c7ce8`): the box key's JWKS upload to Google (see Remaining 2).
 - `update-download` (`68bb9b7`..`d0639e9`): core downloads each new pinned binary at bundle intake (see Remaining 4); spec revision 7
   (the release asset host). Two pre-existing tests changed by the orchestrator's ruling: the KBOX-47 exact host set gains
   `release-assets.githubusercontent.com`, and `test/update.test.ts`'s world gets a stand-in fetcher with its assertions unchanged.
