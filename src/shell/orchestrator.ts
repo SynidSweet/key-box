@@ -803,30 +803,36 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   /**
    * KBOX-55 (revision 9): uploads the keys the box key lists now (generations `pending` and `current`, ascending), each lent, signed for with the
    * current one. The answer, or undefined when the upload threw (a generation that cannot be lent, a key that does not open): its step_failed row
-   * is written and the caller fails the run `publish_failed`. A kit without a publisher cannot upload: `publish_unconfigured`, with no call.
+   * is written when `audited` (the retire audits only the first pass of its step, `run.attempts === 0`: the first throw records its cause once, later throws are caught without a row) and the caller fails the run `publish_failed`. A kit without a publisher cannot upload: `publish_unconfigured`, with no call.
    */
-  async function publishKeys(run: RunRow, stepName: string, publisher: BoxKeyPublisher | undefined): Promise<PublishVerdict | undefined> {
+  async function publishKeys(run: RunRow, stepName: string, publisher: BoxKeyPublisher | undefined, audited: boolean): Promise<PublishVerdict | undefined> {
     if (publisher === undefined) return 'publish_unconfigured';
     const sent: { verdict?: PublishVerdict } = {};
-    const asked = await attempt(
-      run,
-      stepName,
-      async () => {
-        const listed = store.gens(run.keyref).filter((g) => g.status === 'pending' || g.status === 'current');
-        const lent = listed.map((g) => ({ current: g.status === 'current', key: lendOrUndefined(run.keyref, g.gen) }));
-        const keys = lent.flatMap((g) => (g.key === undefined ? [] : [g.key]));
-        const signer = lent.find((g) => g.current)?.key;
-        // Never a shorter upload: a generation that cannot be lent is a throw, so every upload holds the key the box signs with.
-        if (signer === undefined || keys.length !== lent.length) throw new RangeError('a generation the upload lists cannot be lent');
-        sent.verdict = await publisher.publish(keys, signer);
-      },
-      'publish_failed',
-    );
-    return asked.ok ? sent.verdict : undefined;
+    const upload = async (): Promise<void> => {
+      const listed = store.gens(run.keyref).filter((g) => g.status === 'pending' || g.status === 'current');
+      const lent = listed.map((g) => ({ current: g.status === 'current', key: lendOrUndefined(run.keyref, g.gen) }));
+      const keys = lent.flatMap((g) => (g.key === undefined ? [] : [g.key]));
+      const signer = lent.find((g) => g.current)?.key;
+      // Never a shorter upload: a generation that cannot be lent is a throw, so every upload holds the key the box signs with.
+      if (signer === undefined || keys.length !== lent.length) throw new RangeError('a generation the upload lists cannot be lent');
+      sent.verdict = await publisher.publish(keys, signer);
+    };
+    if (audited) {
+      const asked = await attempt(run, stepName, upload, 'publish_failed');
+      return asked.ok ? sent.verdict : undefined;
+    }
+    // A later retire pass: the cause was recorded on the first, so a throw adds no row; `retryRevoke` keeps the stall.
+    try {
+      await upload();
+    } catch (error: unknown) {
+      if (error instanceof Stopped) throw error;
+      return 'unreachable'; // an error result: the retire is not confirmed, so the caller retries
+    }
+    return sent.verdict;
   }
 
   /**
-   * `issuing`: draw the new value and store it as generation N' `pending`, which the JWKS lists from now on. A value stored before a restart is
+   * `issuing`: draw the new value and store it as generation N' `pending`, which the JWKS lists and the upload carries from now on. A value stored before a restart is
    * kept. Then (KBOX-55 revision 9) upload N and N' to the platform, on every pass, a restart's included: an answer other than ok is retried with
    * the KBOX-17 backoff until `opened_at` + half the lead, and a refusal of the exchange signed with N clears N's proof (the platform no longer
    * trusts the key the box signs with, so the box stops asking for a rotation each day).
@@ -854,7 +860,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     }
     const federation = deps.federation;
     if (federation === undefined) return fail(run, 'issuing', 'identity_unconfigured');
-    const verdict = await publishKeys(run, 'issuing', publisher);
+    const verdict = await publishKeys(run, 'issuing', publisher, true);
     if (verdict === undefined) return fail(run, 'issuing', 'publish_failed');
     const next = afterPublish(verdict, { now: now(), openedAt: run.openedAt, leadMs: box.publishLeadMs, attempt: run.attempts });
     switch (next.then) {
@@ -949,7 +955,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       deps.audit.append({ action: 'key.revoked', subject: run.keyref, at: now() });
     }
     await point('old_retired');
-    if ((await publishKeys(run, 'revoking', publisher)) !== 'ok') return retryRevoke(run, head, 'issuer');
+    if ((await publishKeys(run, 'revoking', publisher, run.attempts === 0)) !== 'ok') return retryRevoke(run, head, 'issuer');
     deps.audit.append({ action: 'rotation.completed', subject: run.keyref, at: now(), detail: { run_id: run.runId, gen: run.genNew } });
     return advance(run, 'revoking');
   }

@@ -285,6 +285,20 @@ test('KBOX-55 STS answering 429 to the publish exchange is retried and N keeps i
   assert.equal(runOf(b, runId).state, 'checking');
 });
 
+test('KBOX-55 STS answering 429 throughout fails the run publish_unreachable at opened_at + lead/2, and N keeps its proof (a 429 is never untrusted)', async (t) => {
+  const b = await world(t);
+  await b.ownerUploads();
+  const provedAt = b.w.clock.now();
+  b.w.store.markProved(BOX_REF, 1, provedAt);
+  b.google.override('sts', { kind: 'status', status: 429, body: '{}' });
+  const runId = await rotate(b);
+  await b.pass(LEAD / 2);
+  const run = runOf(b, runId);
+  assert.deepEqual([run.state, run.failedStep, run.reasonCode], ['failed', 'issuing', 'publish_unreachable']);
+  assert.equal(b.w.store.gen(BOX_REF, 1)?.provedAt, provedAt, 'a rate limit says nothing about the key');
+  assert.equal(stepFailures(b, 'publish_untrusted'), 0);
+});
+
 test('KBOX-55 PATCH 503 throughout fails the run publish_unreachable at opened_at + lead/2: N\' failed and its value deleted, N current and still proven, one notice, no master asked, no PATCH after', async (t) => {
   const b = await world(t);
   await b.ownerUploads();
@@ -377,6 +391,19 @@ test('KBOX-55 N\'s value gone from the vault before issuing publishes: the run f
   assert.equal(b.google.requests.length, 0);
 });
 
+test('KBOX-55 N\' cannot be lent at stored while N can: the run fails publish_failed with zero Google calls (never a shorter upload)', async (t) => {
+  const b = await world(t);
+  b.w.checkpoints.hook = (point) => {
+    if (point === 'stored') b.w.parts.vault.retire(BOX_REF, 2);
+    return Promise.resolve();
+  };
+  const runId = await rotate(b);
+  const run = runOf(b, runId);
+  assert.deepEqual([run.state, run.failedStep, run.reasonCode], ['failed', 'issuing', 'publish_failed']);
+  assert.equal(b.google.requests.length, 0);
+  assert.notEqual(await b.valueOf(1), undefined);
+});
+
 // --- revoking ----------------------------------------------------------------------------------------------------------------------------
 
 test('KBOX-55 revoking after two refused proofs: after grace one PATCH with N\' only, sent after N\'s value is gone, signed with N\'; the run completes on the answer ok', async (t) => {
@@ -429,6 +456,27 @@ test('KBOX-55 KBOX-17 a retire PATCH answered 503: N retired and its value gone,
   assert.equal(runOf(b, runId).state, 'done');
   assert.equal(auditCount(b, 'key.revoked'), 1);
   assert.equal(auditCount(b, 'rotation.completed'), 1);
+});
+
+test('KBOX-55 KBOX-17 a throw in the retire publish goes to retryRevoke and records its cause once: two failing passes give one revoke_unconfirmed, one old_key_still_on, one step_failed for revoking (publish_failed)', async (t) => {
+  const b = await world(t);
+  const runId = await promoted(b);
+  b.w.checkpoints.hook = (point) => {
+    // N' cannot be lent from here on: the retire upload throws on every pass.
+    if (point === 'old_retired') b.w.parts.vault.retire(BOX_REF, 2);
+    return Promise.resolve();
+  };
+  await b.pass(GRACE);
+  assert.equal(runOf(b, runId).state, 'revoking');
+  await b.pass(MINUTE);
+  await b.pass(2 * MINUTE);
+  assert.equal(b.patches().length, 1, 'no retire PATCH: the throw came before any call');
+  assert.equal(runOf(b, runId).state, 'revoking');
+  assert.equal(auditCount(b, 'rotation.revoke_unconfirmed'), 1);
+  assert.equal(b.w.events('rotation.old_key_still_on').length, 1);
+  const revokingFailures = b.w.parts.audit.read(0).entries.filter((e) => e.action === 'rotation.step_failed' && e.detail['step'] === 'revoking');
+  assert.equal(revokingFailures.length, 1);
+  assert.equal(revokingFailures[0]?.detail['code'], 'publish_failed');
 });
 
 test('KBOX-55 a crash at old_retired: after reconcile one PATCH with N\' only, N\'s value stays gone, one key.revoked in all, and the run completes', async (t) => {
