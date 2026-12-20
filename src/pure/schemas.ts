@@ -150,7 +150,19 @@ export function parseUpstreamJson(textOf: string): unknown {
 
 // --- events (KBOX-31): the closed list of kinds and their data --------------------------------------------------------
 
-export const BOX_NOTICE_TEXTS = ['credential withheld','orphan key found', 'delivery unacknowledged', 'rotation skipped', 'grant suspended', 'approval interrupted', 'key deletion waiting'] as const;
+/** KBOX-31 (revision 6): the box notices of the spare key pool, each code with its one text. */
+export const SPARE_NOTICES = {
+  spare_dead: 'spare key stopped working',
+  spare_lost: 'spare key not kept',
+  spare_switched_on: 'spare key switched on outside the box',
+  spare_bind_undone: 'spare key could not be told apart',
+  spare_key_gone: 'spare key of an erased key',
+} as const;
+
+/** KBOX-31 (revision 6): the reason codes a run that takes a spare may fail with, beside the earlier ones. */
+export const SPARE_REASON_CODES = ['pool_exhausted', 'spare_unreachable', 'master_refused', 'spares_failing', 'spare_moved'] as const;
+
+export const BOX_NOTICE_TEXTS = ['credential withheld','orphan key found', 'delivery unacknowledged', 'rotation skipped', 'grant suspended', 'approval interrupted', 'key deletion waiting', SPARE_NOTICES.spare_dead, SPARE_NOTICES.spare_lost, SPARE_NOTICES.spare_switched_on, SPARE_NOTICES.spare_bind_undone, SPARE_NOTICES.spare_key_gone] as const;
 
 export const EVENT_SCHEMAS = {
   'approval.opened': { approval_id: text(NAME), approval_kind: text(CODE), title: text(TITLE), slot: text(NAME), revision: int() },
@@ -225,7 +237,7 @@ export const AUDIT_SCHEMAS = {
   /** KBOX-55: core did not make a box-made key at start because another master row of its platform exists; the row's ref is the box key. */
   'box_key.conflict': {},
   // rotate (KBOX-51, KBOX-17, KBOX-34): the row's ref is the key reference (a delivery id for `delivery.acked`).
-  'rotation.started': { run_id: text(NAME), origin: oneOf('schedule', 'owner', 'agent', 'approval', 'paste', 'create', 'reconcile'), gen: int(1) },
+  'rotation.started': { run_id: text(NAME), origin: oneOf('schedule', 'owner', 'agent', 'approval', 'paste', 'create', 'reconcile', 'spare'), gen: int(1) },
   'rotation.step_failed': { run_id: text(NAME), step: text(CODE), code: text(CODE) },
   'rotation.completed': { run_id: text(NAME), gen: int(1) },
   'rotation.orphan_revoked': { run_id: text(NAME) },
@@ -279,6 +291,18 @@ export const AUDIT_SCHEMAS = {
   },
   /** The share writer could not refresh the share file (KBOX-33): a fixed code, nothing of the failure. The file is then served as stale. */
   'share.refresh_failed': { code: text(CODE) },
+  // spare key pool (KBOX-68 to KBOX-73): the row's ref is the keyref; `seq` is the spare's number within the key. No value, no hint, no platform key id.
+  /** One submit of spares settled: how many values it held and how many it refused. */
+  'spares.pasted': { paste_id: text(NAME), held: int(), refused: int() },
+  /** A status call at the platform for a spare, and what it came to; `outside` is true when the box undid a change made outside it. */
+  'spare.state_set': { seq: int(1), to: oneOf('active', 'inactive'), outcome: oneOf('done', 'absent', 'refused', 'master_refused', 'unreachable'), outside: isBool },
+  /** A rotation run took the spare as its generation. */
+  'spare.taken': { seq: int(1), gen: int(1), run_id: text(NAME) },
+  /** The box will not use the spare; `code` is the dead code. */
+  'spare.dead': { seq: int(1), code: text(CODE) },
+  'spare.bound': { seq: int(1) },
+  'spare.unbound': { seq: int(1) },
+  'spare.proven': { seq: int(1) },
 } as const satisfies Readonly<Record<string, Schema>>;
 
 export type AuditAction = keyof typeof AUDIT_SCHEMAS;

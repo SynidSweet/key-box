@@ -4,5 +4,8 @@
   "anthropic.key-list-status-filter",
   "anthropic.key-retire-statuses",
   "anthropic.key-formats",
-  "anthropic.key-page"
+  "anthropic.key-page",
+  "anthropic.key-reactivate",
+  "anthropic.key-inactive-refused",
+  "anthropic.key-expires-at"
 ]

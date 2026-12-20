@@ -10,6 +10,8 @@ export interface ListedKey {
   readonly name: string;
   readonly status: string;
   readonly hint: string | undefined;
+  /** The listed `expires_at` as text; null when the platform says none, undefined when the field is absent or not text. */
+  readonly expiresAt: string | null | undefined;
 }
 
 export interface KeyPages {
@@ -27,7 +29,7 @@ function pageOf(json: unknown): { readonly keys: ListedKey[]; readonly hasMore: 
   if (!isRecord(json) || !Array.isArray(json['data'])) throw new AnthropicError('bad_answer');
   const keys = json['data'].map((item: unknown): ListedKey => {
     if (!isRecord(item) || typeof item['id'] !== 'string' || typeof item['status'] !== 'string') throw new AnthropicError('bad_answer');
-    return { id: item['id'], name: typeof item['name'] === 'string' ? item['name'] : '', status: item['status'], hint: typeof item['partial_key_hint'] === 'string' ? item['partial_key_hint'] : undefined };
+    return { id: item['id'], name: typeof item['name'] === 'string' ? item['name'] : '', status: item['status'], hint: typeof item['partial_key_hint'] === 'string' ? item['partial_key_hint'] : undefined, expiresAt: item['expires_at'] === null ? null : typeof item['expires_at'] === 'string' ? item['expires_at'] : undefined };
   });
   const lastId = json['last_id'];
   return { keys, hasMore: json['has_more'] === true, lastId: typeof lastId === 'string' ? lastId : undefined };

@@ -147,3 +147,45 @@ export interface LocationProver {
 export interface Retirer {
   retire(old: Lent, at: KeyLocation, master: Lent): Promise<'retired' | 'absent'>;
 }
+
+/** A probe id (KBOX-42): an entry's `unverified` list names the ones `docs/probes/<platform>.md` still marks STILL UNVERIFIED. */
+export type ProbeId = string;
+
+/** A key's status as the platform lists it. `expired` is read-only: the platform sets it, the box never can. */
+export type ListedSpareStatus = 'active' | 'inactive' | 'archived' | 'expired';
+
+/** A key as `SpareControl.listAll` shows it: never the secret, only a hint at its start and end. `expiresAt`: epoch milliseconds, null for no expiry. */
+export interface ListedSpareKey {
+  readonly id: PlatformKeyId;
+  readonly name: string;
+  readonly status: ListedSpareStatus;
+  readonly hint: string | undefined;
+  readonly expiresAt: number | null;
+}
+
+/** Every key of the organization in any status. `complete: false`: some page could not be read, so absence from `keys` proves nothing. */
+export interface SpareListing {
+  readonly complete: boolean;
+  readonly keys: readonly ListedSpareKey[];
+}
+
+/**
+ * What a status change at the platform came to (KBOX-72), from the HTTP status alone: `done` (taken; the caller still checks it with the
+ * verifier), `absent` (the platform holds no such key), `refused` (the platform understood and said no), `master_refused` (the master was
+ * refused, or cannot be sent), `unreachable` (no usable answer, or one that says nothing certain: never proof against the spare).
+ */
+export type SpareStatusOutcome = 'done' | 'absent' | 'refused' | 'master_refused' | 'unreachable';
+
+/**
+ * KBOX-72: the control of spare keys at a platform that can list its keys and switch them on and off (Anthropic). No member throws: every
+ * failure is an answer of its closed type.
+ */
+export interface SpareControl {
+  /** Every key the master sees, any status; any failure, an unparsable body included, is `complete: false`. */
+  listAll(master: Lent): Promise<SpareListing>;
+  setStatus(id: PlatformKeyId, to: 'active' | 'inactive', master: Lent): Promise<SpareStatusOutcome>;
+  /** The probes that must be proven for the box to bind a spare to a platform key (KBOX-69 step 6, KBOX-73's rebind). */
+  readonly bindsWith: readonly ProbeId[];
+  /** The probes that must be proven for the box to keep spares inactive: those of `bindsWith` and the ones that prove the switch works. */
+  readonly holdsInactive: readonly ProbeId[];
+}

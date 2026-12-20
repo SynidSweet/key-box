@@ -1,7 +1,7 @@
 // KBOX-23: one registry line per platform. Adding a platform is one folder `src/platforms/<id>/` plus one entry here; the entry carries
 // everything the adapter registers, so no shared wiring changes with it.
 import type { DestinationKit } from './destination.ts';
-import type { Issuer, KeyLister, LocationProver, Retirer, Verifier } from './issuer.ts';
+import type { Issuer, KeyLister, LocationProver, Retirer, SpareControl, Verifier } from './issuer.ts';
 import type { Clock } from './clock.ts';
 import type { AdapterHttp } from './http.ts';
 import type { MintedSink } from './minted.ts';
@@ -129,6 +129,11 @@ export interface PlatformEntry {
    * by the old value. An entry without one leaves the ending to the owner (`owner_ends`).
    */
   readonly retirer?: Retirer;
+  /**
+   * KBOX-72: lists the platform's keys in any status and switches one on or off, for the spare key pool (Anthropic). An entry without one holds
+   * its spares live and unbound. The probe ids it names (`bindsWith`, `holdsInactive`) gate binding and inactive storage while `unverified` names them.
+   */
+  readonly spares?: SpareControl;
   /**
    * The scope-item prefixes that decide a master's authority (KBOX-57; Vercel `team:`): a master serves a key only when it carries the same
    * items with each prefix as the key. Each ends in `:` (the registry check).

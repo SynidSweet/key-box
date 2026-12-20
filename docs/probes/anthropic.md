@@ -13,6 +13,9 @@ project was used; items that need an authenticated request are listed under "Lef
 | `anthropic.key-retire-statuses` | KBOX-40 | `POST https://api.anthropic.com/v1/organizations/api_keys/apikey_probe` body `{"status":"inactive"}` with `x-api-key: kbox-probe-invalid` | 401 `authentication_error`, "invalid x-api-key" (same as for a made-up path; no route evidence). Doc: SDK update accepts `status` of active, archived, inactive | STILL UNVERIFIED |
 | `anthropic.key-formats` | KBOX-40 | none: a format cannot be seen without a key | (no doc states core lengths; the SDK only has the `partial_key_hint` field on a listed key) | STILL UNVERIFIED |
 | `anthropic.key-page` | KBOX-40 | `GET https://console.anthropic.com/settings/keys` and `https://platform.claude.com/settings/keys`, `.../settings/admin-keys` (no cookies, status only) | console.anthropic.com: 301 to `https://platform.claude.com/settings/keys`; platform.claude.com settings/keys and settings/admin-keys: 200 (a page is served; login happens client-side, so the page content for the owner is not seen) | STILL UNVERIFIED |
+| `anthropic.key-reactivate` | KBOX-72 | none yet: needs the admin key and a throwaway key (owner present, unit `probe-rev6`) | (doc only: the update takes `status` active, inactive or archived; nothing says an inactive key can be set active again) | STILL UNVERIFIED |
+| `anthropic.key-inactive-refused` | KBOX-72 | none yet: needs a throwaway key set inactive, then `GET /v1/models` with it | (not observed: without it an inactive spare would protect nothing) | STILL UNVERIFIED |
+| `anthropic.key-expires-at` | KBOX-72 | none yet: needs the admin key's list with a key made with no expiry and one made with an expiry | (doc only: `expires_at` is RFC 3339 or null; the status `expired` is list-only) | STILL UNVERIFIED |
 
 ## Facts for the adapter
 
@@ -37,3 +40,6 @@ project was used; items that need an authenticated request are listed under "Lef
 - `anthropic.key-retire-statuses`: with the admin key and a throwaway key id, `POST /v1/organizations/api_keys/{id}` with `{"status":"inactive"}`, then `{"status":"archived"}`; record both statuses and whether the archived one can be listed.
 - `anthropic.key-formats`: shape-check (prefix and length only, never the value) a throwaway ordinary key and a throwaway admin key on the box.
 - `anthropic.key-page`: the owner opens `https://platform.claude.com/settings/keys` (ordinary) and `https://platform.claude.com/settings/admin-keys` (admin) logged in and confirms each is where a key is made.
+- `anthropic.key-reactivate`: with the admin key and a throwaway key, `POST .../api_keys/{id}` with `inactive`, then `active`; record both statuses (200 expected), that the list shows `inactive` in between, that `active` to an active key and `inactive` to an inactive key answer 200, that the key then authenticates on `GET /v1/models`, and the delay until it does.
+- `anthropic.key-inactive-refused`: the same throwaway key set `inactive` is refused by `GET /v1/models`; record the status code.
+- `anthropic.key-expires-at`: with the admin key, list a key made with no expiry (`expires_at` null) and one made with an expiry (RFC 3339), and record that the latter's status becomes `expired` after that time.
