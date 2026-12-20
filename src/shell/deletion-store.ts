@@ -7,7 +7,7 @@ import type { EventSignal } from '../ports/events.ts';
 import { ApiError } from '../pure/errors.ts';
 import { inTransaction } from './db.ts';
 import { insertEvent } from './events.ts';
-import { proveSparesIn } from './spare-store.ts';
+import { killSparesIn, proveSparesIn } from './spare-store.ts';
 
 export type LedgerOutcome = 'erased' | 'abandoned';
 
@@ -88,7 +88,7 @@ export interface OpenDeletion {
 export interface DeletionStore {
   /**
    * One transaction: the superseded run abandoned, the deletion's run (origin `delete`, state `revoking`, `gen_old` 0) and its ledger row
-   * inserted, the key's grants and deliveries deleted, `rotation.state` and `key.changed` written. A second active run is `conflict`
+   * inserted, the key's live spares killed (`killSparesIn`), its grants and deliveries deleted, `rotation.state` and `key.changed` written. A second active run is `conflict`
    * (`run_exists`); a superseded run no longer active is `conflict` (`run_open`).
    */
   open(input: OpenDeletion): void;
@@ -159,6 +159,8 @@ export function createDeletionStore(db: DatabaseSync, clock: Clock, hub: EventSi
         }
         db.prepare('INSERT INTO key_deletions (approval_id, keyref, platform, run_id, opened_at) VALUES (?, ?, ?, ?, ?)').run(input.approvalId, input.keyref, input.platform, input.runId, clock.now());
         insertEvent(db, clock.now(), 'rotation.state', { run_id: input.runId, keyref: input.keyref, state: 'revoking', step: 'revoking' });
+        // KBOX-74: the key's live spares die in this transaction; a refusal above (`run_exists`) rolls the whole open back, so none is killed.
+        killSparesIn(db, clock.now(), input.keyref);
         dropUse(input.keyref);
         keyChanged(input.keyref);
       });

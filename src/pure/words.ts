@@ -192,6 +192,8 @@ export interface DeletionFacts {
   readonly grants: boolean;
   /** A key change of it is open (in grace, or ending its old key). */
   readonly midChange: boolean;
+  /** KBOX-74: how many spare keys it has that the deletion ends too (not proven, with a file); absent or 0: none. */
+  readonly spares?: number;
 }
 
 function deletionLines(facts: DeletionFacts | undefined): string[] {
@@ -206,6 +208,7 @@ function deletionLines(facts: DeletionFacts | undefined): string[] {
     ...(facts.targets.length === 0 ? [] : [`Apps that read it from ${facts.targets.join(', ')} stop working.`]),
     ...(facts.grants ? ['Machines granted it lose relay use at once.'] : []),
     ...(facts.midChange ? ['It is in the middle of a key change; the new key and the old one are both ended.'] : []),
+    ...(facts.spares === undefined || facts.spares === 0 ? [] : [`It has ${facts.spares} spare keys; they are ended too.`]),
   ];
 }
 

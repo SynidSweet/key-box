@@ -1,7 +1,7 @@
 // What the rotation shell is given: the adapters of a platform and of a destination kind, the master key and the one seam where a
 // test stops the process. Adapters register these when they are built (the adapter units).
 import type { DestinationKit } from '../ports/destination.ts';
-import type { Issuer, KeyKind, KeyLister, LocationProver, Retirer, Verifier, VerifyTarget } from '../ports/issuer.ts';
+import type { Issuer, KeyKind, KeyLister, LocationProver, Retirer, SpareControl, Verifier, VerifyTarget } from '../ports/issuer.ts';
 import type { BoxKeyPublisher, BoxMadeKey } from '../ports/platform.ts';
 import type { KeyClass, KeyLocation, KeyShape, Lent, LocationSchema, PlatformId, Scope } from '../ports/types.ts';
 import type { Vault } from '../ports/vault.ts';
@@ -33,6 +33,8 @@ export interface PlatformKit {
   readonly locationProver?: LocationProver;
   /** Ends the live key of a pasted generation at step 10 (KBOX-51); none: the owner ends it. */
   readonly retirer?: Retirer;
+  /** KBOX-72: lists the platform's keys and switches one on or off, for the spare key pool; none: the entry's spares are live and unbound, and a deletion's owner ends them (KBOX-74). */
+  readonly spares?: SpareControl;
   /** The entry's verify hints (KBOX-40); none: the paste page offers no choice. */
   readonly verifyHints?: readonly string[];
   /**

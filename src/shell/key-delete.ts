@@ -7,6 +7,7 @@ import type { Random } from '../ports/random.ts';
 import type { Vault } from '../ports/vault.ts';
 import type { Action } from '../pure/actions.ts';
 import { ApiError } from '../pure/errors.ts';
+import { IN_POOL } from '../pure/spares.ts';
 import type { DeletionFacts, PageContext } from '../pure/words.ts';
 import type { Approvals, Executor } from './approvals.ts';
 import type { DeletionStore } from './deletion-store.ts';
@@ -15,12 +16,16 @@ import { enderOf, revokedPath } from './revoke-confirm.ts';
 import { kindOfStored, kitFor, tryLend } from './rotation-ports.ts';
 import type { DeletePoint, PlatformKit, PlatformSource } from './rotation-ports.ts';
 import type { GenRow, KeyHead, RotationStore, RunRow } from './rotation-store.ts';
+import { endedByBox, liveSparesOf } from './spare-ending.ts';
+import type { Spare, SpareStore } from './spare-store.ts';
 
 export interface KeyDeleteDeps {
   readonly store: RotationStore;
   readonly ledgers: DeletionStore;
   readonly source: PlatformSource;
-  readonly vault: Pick<Vault, 'lend'>;
+  readonly vault: Pick<Vault, 'lend' | 'generations'>;
+  /** KBOX-74: the key's spares are live values of its deletion. */
+  readonly spares: Pick<SpareStore, 'list'>;
   readonly meta: Pick<MetaStore, 'snapshot'>;
   readonly approvals: Pick<Approvals, 'executed' | 'interruptOne' | 'waiting'>;
   /** Expires every pending approval and paste task naming the key. */
@@ -50,6 +55,8 @@ interface Refusal {
 interface Cleared {
   readonly head: KeyHead;
   readonly live: readonly GenRow[];
+  /** The spares that are live values too (KBOX-74): not proven, with a file. */
+  readonly spares: readonly Spare[];
   /** The unleased `grace` or `revoking` run the deletion supersedes. */
   readonly supersede?: RunRow;
 }
@@ -72,10 +79,14 @@ export function createKeyDelete(deps: KeyDeleteDeps): KeyDelete {
     });
   };
 
-  /** Every live generation has a proof path on proven evidence; a master's own current generation only by the verifier. */
-  const provable = (head: KeyHead, kit: PlatformKit, live: readonly GenRow[]): boolean => {
+  /**
+   * Every live generation has a proof path on proven evidence; a master's own current generation only by the verifier. So has every live spare
+   * (KBOX-74): the verifier while its file exists (it does, by definition), or the lister while it is bound.
+   */
+  const provable = (head: KeyHead, kit: PlatformKit, live: readonly GenRow[], spares: readonly Spare[]): boolean => {
     const kind = kindOfStored(store.keyInfo(head.keyref));
-    return live.every((g) => revokedPath(kit, kind, g.platformKeyId, tryLend(deps.vault, head.keyref, g.gen).ok, !(head.class === 'master' && g.status === 'current')) !== undefined);
+    const gens = live.every((g) => revokedPath(kit, kind, g.platformKeyId, tryLend(deps.vault, head.keyref, g.gen).ok, !(head.class === 'master' && g.status === 'current')) !== undefined);
+    return gens && spares.every((s) => revokedPath(kit, kind, s.platformKeyId, true, true) !== undefined);
   };
 
   const masterRefusal = (head: KeyHead): Refusal | undefined => {
@@ -99,10 +110,11 @@ export function createKeyDelete(deps: KeyDeleteDeps): KeyDelete {
     if (run !== undefined && at === 'execution' && deps.orchestrator.isLeased(keyref)) return { answer: 'conflict', code: 'run_open' };
     if (servesAnother(head)) return { answer: 'rejected', code: 'master_in_use' };
     const live = store.gens(keyref).filter(isLive);
-    if (!provable(head, kit, live)) return { answer: 'rejected', code: 'cannot_confirm' };
-    const noMaster = live.length === 0 ? undefined : masterRefusal(head);
+    const spares = liveSparesOf(deps.spares, deps.vault, keyref);
+    if (!provable(head, kit, live, spares)) return { answer: 'rejected', code: 'cannot_confirm' };
+    const noMaster = live.length === 0 && spares.length === 0 ? undefined : masterRefusal(head);
     if (noMaster !== undefined) return noMaster;
-    return { head, live, ...(run === undefined ? {} : { supersede: run }) };
+    return { head, live, spares, ...(run === undefined ? {} : { supersede: run }) };
   };
   const refused = (found: Cleared | Refusal): found is Refusal => 'answer' in found;
 
@@ -121,6 +133,8 @@ export function createKeyDelete(deps: KeyDeleteDeps): KeyDelete {
     const found = check(action.keyref, 'execution');
     if (refused(found)) return { result: 'failed', reason: found.code };
     const runId = `run_${Buffer.from(deps.random.bytes(8)).toString('hex')}`;
+    // The open kills these in its transaction (KBOX-74); read here, with no await before the open, so the audit names exactly them.
+    const killed = deps.spares.list(action.keyref).filter((s) => IN_POOL.includes(s.status));
     try {
       ledgers.open({
         approvalId: approval.approvalId,
@@ -141,6 +155,7 @@ export function createKeyDelete(deps: KeyDeleteDeps): KeyDelete {
       at: deps.clock.now(),
       detail: { run_id: runId, live_gens: found.live.length, ...(found.supersede === undefined ? {} : { superseded_run: found.supersede.runId }) },
     });
+    for (const spare of killed) deps.audit.append({ action: 'spare.dead', subject: action.keyref, at: deps.clock.now(), detail: { seq: spare.seq, code: 'key_deleting' } });
     deps.expireNaming(action.keyref);
     await deps.checkpoint?.('delete_opened');
     deps.orchestrator.launch(runId);
@@ -153,7 +168,9 @@ export function createKeyDelete(deps: KeyDeleteDeps): KeyDelete {
     const kit = head === undefined ? undefined : kitFor(source, head);
     if (head === undefined || kit === undefined) return {};
     const live = store.gens(head.keyref).filter(isLive);
-    const ends: DeletionFacts['ends'] = live.length === 0 ? 'none' : live.some((g) => enderOf(kit, g.platformKeyId) === 'owner') ? 'owner' : 'box';
+    const spares = liveSparesOf(deps.spares, deps.vault, head.keyref);
+    const owner = live.some((g) => enderOf(kit, g.platformKeyId) === 'owner') || spares.some((s) => !endedByBox(kit, s));
+    const ends: DeletionFacts['ends'] = live.length === 0 && spares.length === 0 ? 'none' : owner ? 'owner' : 'box';
     const row = deps.meta.snapshot().keys.find((k) => k.keyref === head.keyref);
     const run = store.activeRunOf(head.keyref);
     const deletion: DeletionFacts = {
@@ -162,6 +179,7 @@ export function createKeyDelete(deps: KeyDeleteDeps): KeyDelete {
       targets: store.destinationsOf(head.keyref).map((d) => (d.target === '' ? d.kind : d.target)),
       grants: (row?.grants.length ?? 0) > 0,
       midChange: run !== undefined && SUPERSEDABLE.includes(run.state),
+      spares: spares.length,
     };
     return { deletion };
   };

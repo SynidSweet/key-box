@@ -55,7 +55,7 @@ After that the box uploads each new key itself, one day before it switches.
 The thief holds the card, which is not encrypted: it has the vault and the key that encrypts it, the box's signing key, Tailscale's node key and the box's own list of keys. Keys come first, because they work from anywhere at once and are slowest to end. You open no box page during this; agents stop calling the box at step 1. You need no key id: each line of the agents' list names the platform, the project, the key's name and its class. **When unsure, delete it**: every replacement comes through the new box.
 
 1. **Desk:** open the key box card "Report the box stolen" and confirm. It is one choice and no free text. The agents' list appears on the card within minutes.
-2. **Each platform on the list, top line first** (Google and master keys first, then admin keys, then project keys), on the platform's own site: delete every admin, master or account-level credential, and every key of the listed projects.
+2. **Each platform on the list, top line first** (Google and master keys first, then admin keys, then project keys), on the platform's own site: delete every admin, master or account-level credential, and every key of the listed projects. Spare keys are keys: on Anthropic archive every key the box held, inactive ones included; on Stripe expire every restricted key you made as a spare.
 3. **Tailscale admin console (phone or laptop):** Machines, then `keybox`, then **Remove**. The thief's copy of the node key stops working.
 4. **Phone:** in Google Password Manager, delete the passkey for the key box, and remove the key box app from the home screen.
 

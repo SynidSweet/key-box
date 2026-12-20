@@ -47,6 +47,7 @@ const kitOf = (entry: PlatformEntry): PlatformKit => ({
   ...(entry.location === undefined ? {} : { location: entry.location }),
   ...(entry.locationProver === undefined ? {} : { locationProver: entry.locationProver }),
   ...(entry.retirer === undefined ? {} : { retirer: entry.retirer }),
+  ...(entry.spares === undefined ? {} : { spares: entry.spares }),
   ...(entry.verifyHints === undefined ? {} : { verifyHints: entry.verifyHints }),
   ...(entry.boxKey === undefined ? {} : { boxKey: entry.boxKey }),
   ...(entry.boxKeyPublisher === undefined ? {} : { boxKeyPublisher: entry.boxKeyPublisher }),
