@@ -266,8 +266,8 @@ test('KBOX-56 KBOX-62 a meta.db at version 2 reaches version 3 with every row ke
   old.close();
   const db = openMetaDatabase(path, seededRandom(seed), () => undefined);
   t.after(() => db.close());
-  assert.equal(versionOf(db), 3);
-  assert.equal(NEWEST_META, 3);
+  // Since revision 6 landed (migration 4, key_spares), the newest version is pinned in test/migrations-v4.test.ts (META_MIGRATIONS.length 4).
+  assert.equal(versionOf(db), NEWEST_META);
   assert.deepEqual(META_TABLES.map((table) => dumpOf(db, table)), before);
   assert.deepEqual(dumpOf(db, 'key_deletions'), []);
   assert.deepEqual(columnsOf(db, 'key_deletions'), ['approval_id', 'keyref', 'platform', 'run_id', 'opened_at', 'notified', 'dead_seen_at', 'confirmed_at', 'outcome', 'ended_at']);
