@@ -23,7 +23,7 @@ import { findTokenHash } from '../pure/tokens.ts';
 import type { LendHandler, LendSession } from './lend-socket.ts';
 import type { MintedValues } from './minted-values.ts';
 import type { GenRow } from './rotation-store.ts';
-import type { SpareRow } from './spare-rows.ts';
+import type { SpareRow } from './spare-store.ts';
 
 export interface LendCoreDeps {
   readonly meta: MetaStore;

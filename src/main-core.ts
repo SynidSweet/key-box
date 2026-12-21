@@ -41,7 +41,7 @@ import { createPlatformSource } from './shell/platform-source.ts';
 import { deletingKeyrefs, isDeleting } from './shell/deletion-store.ts';
 import { openRotation } from './shell/rotation.ts';
 import { createRotationStore, readKeyInfo } from './shell/rotation-store.ts';
-import { liveSpareRows } from './shell/spare-rows.ts';
+import { liveSpareRows } from './shell/spare-store.ts';
 import { createAllowRuleActions, createKeyActions } from './shell/key-executors.ts';
 import { createVercelOps, vercelRoutes } from './shell/vercel-routes.ts';
 import { kindOfStored, kitFor } from './shell/rotation-ports.ts';

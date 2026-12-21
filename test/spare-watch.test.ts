@@ -9,9 +9,8 @@ import { buildShare } from '../src/pure/share-build.ts';
 import { spareRef } from '../src/pure/spares.ts';
 import { hashToken } from '../src/pure/tokens.ts';
 import { createMetaShareSource } from '../src/shell/share-source.ts';
-import { createSpareStore } from '../src/shell/spare-store.ts';
+import { createSpareStore, liveSpareRows } from '../src/shell/spare-store.ts';
 import type { SpareStore } from '../src/shell/spare-store.ts';
-import { liveSpareRows } from '../src/shell/spare-rows.ts';
 import { bytesOf, seededRandom } from './kit/index.ts';
 import { lendWorld } from './support/lend-world.ts';
 import type { LendWorld } from './support/lend-world.ts';
@@ -97,6 +96,10 @@ test('KBOX-70 a proven spare (its file deleted) is not in the held set, even aft
   assert.ok(spares.transition(KEY, seq, { status: 'dead' }, { status: 'proven' }));
   w.core.vault.retire(spareRef(KEY), seq);
   assert.equal(await cut(w, pass, value('Prov')), false, 'proven: no entry in the held set');
+  const kept = insert(spares, KEY, value('Keep'));
+  assert.ok(spares.transition(KEY, kept, { status: 'held' }, { status: 'dead', code: 'lost' }));
+  assert.ok(spares.transition(KEY, kept, { status: 'dead' }, { status: 'proven' }));
+  assert.equal(await cut(w, pass, value('Keep')), false, 'proven with its value file still in the vault: the row\'s status decides, not the file');
 });
 
 test('KBOX-70 the set follows the store: a spare inserted after the scanner ran is withheld on the next response, and one taken back to held stays withheld', async (t) => {
