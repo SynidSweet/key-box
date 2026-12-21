@@ -57,12 +57,16 @@ const unreadable: Lent = { use: () => Promise.reject(new Error('the master store
  * `proven` are the probe ids that leave the entry's `unverified` list (the fixture of one row of KBOX-72's outcome table): `probes.holdsInactive`
  * is "all six proven", `probes.bindsWith` is "bindsWith proven", none (the default) is the entry as shipped.
  */
-export async function spareWorld(t: TestContext & Teardown, o: { readonly proven?: (probes: Probes) => readonly string[] } = {}): Promise<SpareWorld> {
+export async function spareWorld(
+  t: TestContext & Teardown,
+  o: { readonly proven?: (probes: Probes) => readonly string[]; readonly holdsInactive?: (probes: Probes) => readonly string[] } = {},
+): Promise<SpareWorld> {
   const real = createAnthropicEntry({ http: adapterHttpTo(await fakeAnthropic(t)) });
   const spares = real.spares;
   assert.ok(spares !== undefined, 'the Anthropic entry declares spare control');
   const probes: Probes = { bindsWith: spares.bindsWith, holdsInactive: spares.holdsInactive, unverified: real.unverified };
-  const control = new SettleControl({ bindsWith: probes.bindsWith, holdsInactive: probes.holdsInactive });
+  // `holdsInactive` replaces the spare control's own list (an entry that declares an empty one, or one lacking a `bindsWith` id).
+  const control = new SettleControl({ bindsWith: probes.bindsWith, holdsInactive: o.holdsInactive?.(probes) ?? probes.holdsInactive });
   const verifier = new PlatformVerifier(control);
   const stripeControl = new SettleControl({ bindsWith: [], holdsInactive: [] });
   const stripeVerifier = new PlatformVerifier(stripeControl);

@@ -16,6 +16,9 @@ export class SettleControl extends FakeSpareControl {
   #open: (() => void) | undefined;
   /** Every `listAll` made. */
   listings = 0;
+  /** Per platform key id, the numbers (1 = its first call) of the `setStatus` calls that throw, standing for the master's read failing inside `Lent.use`. */
+  readonly #throwing = new Map<string, Set<number>>();
+  readonly #count = new Map<string, number>();
 
   hold(): void {
     this.#gate = new Promise((resolve) => {
@@ -29,9 +32,17 @@ export class SettleControl extends FakeSpareControl {
     this.#open = undefined;
   }
 
+  /** The `nth` calls of `setStatus` for `id` (counted from 1, over every call for it) throw instead of answering; nothing changes at the platform. */
+  throwOn(id: string, ...nth: number[]): void {
+    this.#throwing.set(id, new Set([...(this.#throwing.get(id) ?? []), ...nth]));
+  }
+
   override async setStatus(id: string, to: 'active' | 'inactive', master: Lent): Promise<SpareStatusOutcome> {
     this.arrived.push({ id, to });
+    const n = (this.#count.get(id) ?? 0) + 1;
+    this.#count.set(id, n);
     if (this.#gate !== undefined) await this.#gate;
+    if (this.#throwing.get(id)?.has(n) === true) throw new Error('the master store failed');
     return super.setStatus(id, to, master);
   }
 
@@ -42,13 +53,15 @@ export class SettleControl extends FakeSpareControl {
 }
 
 export type Verdict = 'ok' | 'rejected' | 'unreachable';
+/** One scripted answer: a verdict; `throw` (the verifier throws, as one whose master read fails does); or work done while the ask is made, then its verdict. */
+export type Told = Verdict | 'throw' | (() => Verdict);
 
 /** A value works while the platform key it belongs to is `active` in `control`; a value no key owns is rejected. `script` answers first, one per call. */
 export class PlatformVerifier {
   /** Value text to the id of the platform key that value is. */
   readonly owner = new Map<string, string>();
   /** Answers given before the honest one, one per call in order, whatever the value. */
-  readonly script: Verdict[] = [];
+  readonly script: Told[] = [];
   /** Every value it was asked about, in order. */
   readonly seen: string[] = [];
   /** false: no verifier applies to the key any more (KBOX-58: `appliesTo` answers false). */
@@ -65,6 +78,8 @@ export class PlatformVerifier {
       const text = await textOf(key);
       this.seen.push(text);
       const told = this.script.shift();
+      if (told === 'throw') throw new Error('the verifier failed');
+      if (typeof told === 'function') return told();
       if (told !== undefined) return told;
       const id = this.owner.get(text);
       return id !== undefined && this.#control.keys.get(id)?.status === 'active' ? 'ok' : 'rejected';

@@ -8,12 +8,19 @@
 // rejects twice and then accepts is taken"). Values are synthetic (`kbox-test` filler).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createAnthropicEntry } from '../src/platforms/anthropic/index.ts';
+import { REGISTRY } from '../src/platforms/registry.ts';
 import { createStripeEntry } from '../src/platforms/stripe/index.ts';
+import { refusingAdapterHttp } from '../src/ports/http.ts';
+import type { PlatformEntry } from '../src/ports/platform.ts';
 import { ApiError } from '../src/pure/errors.ts';
-import { ACTIVATION_SETTLE_MS, ACTIVATION_SETTLE_TRIES, spareRef } from '../src/pure/spares.ts';
-import { SPARE_NOTICES } from '../src/pure/schemas.ts';
+import { checkRegistry } from '../src/pure/profile.ts';
+import { ACTIVATION_SETTLE_MS, ACTIVATION_SETTLE_TRIES, SPARE_STATUSES, settleable, spareRef } from '../src/pure/spares.ts';
+import { AUDIT_SCHEMAS, SPARE_NOTICES, parseEventData, parseObject } from '../src/pure/schemas.ts';
+import type { Schema } from '../src/pure/schemas.ts';
 import { createDeletionStore } from '../src/shell/deletion-store.ts';
 import { adapterHttpTo, settle, waitUntil } from './kit/index.ts';
+import { SettleControl } from './fakes/spare-inactive-platform.ts';
 import { fakeStripe } from './fakes/stripe-api.ts';
 import { ANTHROPIC, HOUR, STRIPE, addBound, addSpare, app, audited, filesOf, finish, notices, openTask, plant, recordState, restricted, seedKey, send, settleByTick, spareOf, spareWorld } from './support/spare-pool-world.ts';
 import type { Probes, SpareWorld } from './support/spare-pool-world.ts';
@@ -156,7 +163,7 @@ test('KBOX-72 P4 an unbound spare (its binding never passed the two-way check, o
   assert.deepEqual(spareOf(s, keyref, spare.seq), before);
 });
 
-test('KBOX-72 P2 a spare whose value file is gone is left as it is: no status call (the sweep of KBOX-73 marks it lost)', async (t) => {
+test('KBOX-72 P2 a spare whose value file is gone is left as it is: no status call, no verifier ask, and no rotation.drive_failed row, for it is not a step failure (the sweep of KBOX-73 marks it lost)', async (t) => {
   const { s, keyref } = await armed(t);
   const spare = addBound(s, keyref, 'KKK1');
   s.w.parts.vault.retire(spareRef(keyref), spare.seq);
@@ -164,7 +171,77 @@ test('KBOX-72 P2 a spare whose value file is gone is left as it is: no status ca
   const before = spareOf(s, keyref, spare.seq);
   await settleByTick(s);
   assert.deepEqual(s.control.arrived, []);
+  assert.deepEqual(s.verifier.seen, []);
   assert.deepEqual(spareOf(s, keyref, spare.seq), before);
+  assert.deepEqual(audited(s.w, 'rotation.drive_failed'), []);
+});
+
+test('KBOX-72 P2 settleable: a spare in any status but held is never a target, whatever else its row says', () => {
+  const row = { platformKeyId: 'pk_x', platformState: 'active' as const, changedAt: 0 };
+  assert.equal(settleable({ ...row, status: 'held' }, 0), true, 'the control: the same row held qualifies');
+  for (const status of SPARE_STATUSES.filter((x) => x !== 'held')) assert.equal(settleable({ ...row, status }, 0), false, status);
+});
+
+test('KBOX-72 KBOX-68 a spare the job read as held that is claimed, or made dead, while step 0 asks is never a target: step 1 finds it moved and makes no status call', async (t) => {
+  for (const move of ['claimed', 'dead'] as const) {
+    const { s, keyref } = await armed(t);
+    const spare = addBound(s, keyref, 'GGH1');
+    s.verifier.script.push(() => {
+      if (move === 'claimed') assert.ok(s.w.rotation.spares.claim(keyref, 'run_x', HOUR) !== undefined);
+      else assert.equal(s.w.rotation.spares.transition(keyref, spare.seq, { status: 'held' }, { status: 'dead', code: 'expired' }), true);
+      return 'ok';
+    });
+    await settleByTick(s);
+    assert.deepEqual(s.control.arrived, [], move);
+    assert.equal(s.verifier.seen.length, 1, `${move}: the job did read it, and asked step 0`);
+    const row = spareOf(s, keyref, spare.seq);
+    assert.deepEqual([row.status, row.platformState], [move, 'active'], move);
+  }
+});
+
+// --- step 0, a check before the switch ---------------------------------------------------------------------------------------------
+
+test('KBOX-72 ruling step 0: the verifier is asked once with the spare value before any status call, and only ok goes on', async (t) => {
+  const { s, keyref } = await armed(t);
+  addBound(s, keyref, 'ZA01');
+  let arrivedAtAsk = -1;
+  s.verifier.script.push(() => {
+    arrivedAtAsk = s.control.arrived.length;
+    return 'ok';
+  });
+  await settleByTick(s);
+  assert.equal(arrivedAtAsk, 0, 'asked before the status call');
+  assert.equal(s.verifier.seen[0], app('ZA01'));
+  assert.deepEqual(calls(s), ['inactive pk_ZA01']);
+});
+
+test('KBOX-72 ruling step 0: a spare the verifier rejects becomes dead verifier_rejected, audited spare.dead, with no notice and no status call', async (t) => {
+  const { s, keyref } = await armed(t);
+  // Its own key is already off at the platform: step 3 would see rejected at once, whatever was switched.
+  const spare = addBound(s, keyref, 'ZB01', { status: 'inactive' });
+  await settleByTick(s);
+  assert.deepEqual(s.control.arrived, []);
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.deadCode], ['dead', 'verifier_rejected']);
+  assert.deepEqual(detailsOf(s, 'spare.dead'), [{ seq: spare.seq, code: 'verifier_rejected' }]);
+  assert.equal(s.w.parts.events.after(0).filter((e) => e.kind === 'box.notice').length, 0);
+  assert.deepEqual(audited(s.w, 'spare.state_set'), []);
+});
+
+test('KBOX-72 ruling step 0: a verifier that is unreachable, or throws, changes nothing, and the next tick tries again', async (t) => {
+  for (const told of ['unreachable', 'throw'] as const) {
+    const { s, keyref } = await armed(t);
+    const spare = addBound(s, keyref, 'ZC01');
+    const before = spareOf(s, keyref, spare.seq);
+    s.verifier.script.push(told);
+    await settleByTick(s);
+    assert.deepEqual(s.control.arrived, [], told);
+    assert.deepEqual(spareOf(s, keyref, spare.seq), before, `${told}: the row is not touched`);
+    assert.deepEqual(audited(s.w, 'rotation.drive_failed'), [], told);
+    await settleByTick(s);
+    assert.deepEqual(calls(s), ['inactive pk_ZC01'], `${told}: the next tick`);
+    assert.equal(spareOf(s, keyref, spare.seq).platformState, 'inactive', told);
+  }
 });
 
 test('KBOX-72 a spare with no verifier that applies is not made inactive: step 3 could not check the switch, so none is made', async (t) => {
@@ -179,7 +256,7 @@ test('KBOX-72 a spare with no verifier that applies is not made inactive: step 3
 
 // --- the transitions, one per answer --------------------------------------------------------------------------------------------------
 
-test('KBOX-72 settle step 2 absent: the spare becomes dead absent, audited, and no verifier is asked', async (t) => {
+test('KBOX-72 settle step 2 absent: the spare becomes dead absent, audited, and the verifier is asked only at step 0', async (t) => {
   const { s, keyref } = await armed(t);
   const spare = addBound(s, keyref, 'MMM1');
   s.control.tell('pk_MMM1', 'absent');
@@ -188,7 +265,7 @@ test('KBOX-72 settle step 2 absent: the spare becomes dead absent, audited, and 
   assert.deepEqual([row.status, row.deadCode], ['dead', 'absent']);
   assert.deepEqual(detailsOf(s, 'spare.state_set'), [{ seq: spare.seq, to: 'inactive', outcome: 'absent', outside: false }]);
   assert.deepEqual(detailsOf(s, 'spare.dead'), [{ seq: spare.seq, code: 'absent' }]);
-  assert.deepEqual(s.verifier.seen, []);
+  assert.deepEqual(s.verifier.seen, [app('MMM1')], 'step 0 only');
 });
 
 test('KBOX-72 settle step 2 refused: platform_state goes back to active and the spare returns to held live, with the outcome refused audited', async (t) => {
@@ -200,11 +277,11 @@ test('KBOX-72 settle step 2 refused: platform_state goes back to active and the 
   assert.deepEqual([row.status, row.platformState, row.platformKeyId], ['held', 'active', 'pk_NNN1']);
   assert.deepEqual(detailsOf(s, 'spare.state_set'), [{ seq: spare.seq, to: 'inactive', outcome: 'refused', outside: false }]);
   assert.equal(s.control.keys.get('pk_NNN1')?.status, 'active');
-  assert.deepEqual(s.verifier.seen, []);
+  assert.deepEqual(s.verifier.seen, [app('NNN1')], 'step 0 only');
 });
 
-test('KBOX-72 settle step 2 master_refused or unreachable: the spare returns to held with platform_state unknown, and a later job tries again only after RETRY_MS', async (t) => {
-  for (const outcome of ['master_refused', 'unreachable'] as const) {
+test('KBOX-72 settle step 2 master_refused: the spare returns to held with platform_state unknown, and a later job tries again only after RETRY_MS', async (t) => {
+  for (const outcome of ['master_refused'] as const) {
     const { s, keyref } = await armed(t);
     const spare = addBound(s, keyref, 'OOO1');
     s.control.tell('pk_OOO1', outcome);
@@ -225,12 +302,13 @@ test('KBOX-72 settle step 2 master_refused or unreachable: the spare returns to 
 test('KBOX-72 settle step 3 the verifier is asked up to three times, ten seconds apart, until it says rejected; the second ask rejecting writes inactive', async (t) => {
   const { s, keyref } = await armed(t);
   const spare = addBound(s, keyref, 'PPP1');
-  s.verifier.script.push('ok');
+  // Step 0's ask, then step 3's first.
+  s.verifier.script.push('ok', 'ok');
   const before = s.w.clock.now();
   const waits = await settleByTick(s);
   assert.equal(waits, 2);
   assert.equal(s.w.clock.now() - before, 2 * ACTIVATION_SETTLE_MS);
-  assert.equal(s.verifier.seen.length, 2);
+  assert.equal(s.verifier.seen.length, 3);
   assert.deepEqual([spareOf(s, keyref, spare.seq).status, spareOf(s, keyref, spare.seq).platformState], ['held', 'inactive']);
   assert.deepEqual(calls(s), ['inactive pk_PPP1'], 'no undo');
 });
@@ -266,21 +344,94 @@ test('KBOX-72 settle step 4 a verifier that still accepts after inactivation rea
   assert.equal(s.control.calls.length, 2, 'unbound, it is a live spare and never a target again');
 });
 
-test('KBOX-72 settle step 4 a reactivation that the platform does not answer still unbinds the spare and records the state as unknown, never as active', async (t) => {
+const noticeTexts = (s: SpareWorld, code: string): readonly unknown[] => s.w.parts.events.after(0).filter((e) => e.kind === 'box.notice' && e.data['code'] === code).map((e) => e.data['text']);
+const settleFailures = (s: SpareWorld): number => detailsOf(s, 'rotation.drive_failed').filter((d) => d['run_id'] === 'settle' && d['code'] === 'settle_failed').length;
+
+test('KBOX-72 ruling: a step 4 reactivation that fails every time is asked ACTIVATION_SETTLE_TRIES times, ACTIVATION_SETTLE_MS apart; the spare is unbound and unknown, spare.undo_failed names the id, and one spare_undo_failed notice replaces spare_bind_undone', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = wrongBinding(s, keyref);
+  s.control.tell('pk_wrong', 'done', 'unreachable', 'master_refused', 'refused');
+  const before = s.w.clock.now();
+  await settleByTick(s);
+  assert.deepEqual(calls(s), ['inactive pk_wrong', 'active pk_wrong', 'active pk_wrong', 'active pk_wrong']);
+  assert.equal(s.w.clock.now() - before, 3 * ACTIVATION_SETTLE_MS + 2 * ACTIVATION_SETTLE_MS, "step 3's three waits, then two between the three asks");
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.platformKeyId, row.platformState], ['held', null, 'unknown'], 'the binding is cleared whatever the answers, and the state is never active');
+  assert.deepEqual(detailsOf(s, 'spare.undo_failed'), [{ seq: spare.seq, platform_key_id: 'pk_wrong' }]);
+  assert.deepEqual(noticeTexts(s, 'spare_undo_failed'), ['key switched off by mistake is still off']);
+  assert.equal(notices(s.w, 'spare_bind_undone'), 0);
+  assert.deepEqual(detailsOf(s, 'spare.unbound'), [{ seq: spare.seq }]);
+});
+
+test('KBOX-72 ruling: a step 4 reactivation that answers done on its second ask gives spare_bind_undone and the state active, and no spare.undo_failed', async (t) => {
   const { s, keyref } = await armed(t);
   const spare = wrongBinding(s, keyref);
   s.control.tell('pk_wrong', 'done', 'unreachable');
   await settleByTick(s);
+  assert.deepEqual(calls(s), ['inactive pk_wrong', 'active pk_wrong', 'active pk_wrong']);
+  assert.equal(s.control.keys.get('pk_wrong')?.status, 'active');
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.platformKeyId, row.platformState], ['held', null, 'active']);
+  assert.equal(notices(s.w, 'spare_bind_undone'), 1);
+  assert.equal(notices(s.w, 'spare_undo_failed'), 0);
+  assert.deepEqual(detailsOf(s, 'spare.undo_failed'), []);
+});
+
+test('KBOX-72 ruling: a step 4 reactivation answering absent stops the asks; the spare is unbound, unknown, and the notice is spare_bind_undone', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = wrongBinding(s, keyref);
+  s.control.tell('pk_wrong', 'done', 'absent');
+  await settleByTick(s);
+  assert.deepEqual(calls(s), ['inactive pk_wrong', 'active pk_wrong']);
   const row = spareOf(s, keyref, spare.seq);
   assert.deepEqual([row.status, row.platformKeyId, row.platformState], ['held', null, 'unknown']);
-  assert.deepEqual(detailsOf(s, 'spare.state_set').map((d) => [d['to'], d['outcome']]), [['inactive', 'done'], ['active', 'unreachable']]);
   assert.equal(notices(s.w, 'spare_bind_undone'), 1);
+  assert.equal(notices(s.w, 'spare_undo_failed'), 0);
+});
+
+test('KBOX-72 ruling: a step 4 reactivation that throws counts as unanswered: the next ask is made, the binding is still cleared, and the failure is audited settle_failed after the undo', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = wrongBinding(s, keyref);
+  s.control.throwOn('pk_wrong', 2);
+  await settleByTick(s);
+  assert.deepEqual(calls(s), ['inactive pk_wrong', 'active pk_wrong'], 'the first reactivation threw before it reached the platform; the second answered done');
+  assert.equal(s.control.arrived.length, 3);
+  assert.equal(s.control.keys.get('pk_wrong')?.status, 'active');
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.platformKeyId, row.platformState], ['held', null, 'active']);
+  assert.equal(notices(s.w, 'spare_bind_undone'), 1);
+  assert.equal(settleFailures(s), 1);
+});
+
+test('KBOX-72 ruling: a step 4 reactivation that throws on every ask still clears the binding, audits spare.undo_failed and sends spare_undo_failed', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = wrongBinding(s, keyref);
+  s.control.throwOn('pk_wrong', 2, 3, 4);
+  await settleByTick(s);
+  assert.equal(s.control.arrived.length, 1 + ACTIVATION_SETTLE_TRIES);
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.platformKeyId, row.platformState], ['held', null, 'unknown']);
+  assert.deepEqual(detailsOf(s, 'spare.undo_failed'), [{ seq: spare.seq, platform_key_id: 'pk_wrong' }]);
+  assert.equal(notices(s.w, 'spare_undo_failed'), 1);
+  assert.equal(notices(s.w, 'spare_bind_undone'), 0);
+  assert.equal(settleFailures(s), 1);
+});
+
+test('KBOX-72 the spare.undo_failed detail is closed: seq and platform_key_id, nothing more, nothing less; spare_undo_failed is a box.notice with its one text', () => {
+  const schema = (AUDIT_SCHEMAS as Readonly<Record<string, Schema | undefined>>)['spare.undo_failed'];
+  assert.ok(schema !== undefined, 'spare.undo_failed is an audit action');
+  const good = { seq: 2, platform_key_id: 'pk_x' };
+  assert.equal(parseObject(schema, good).ok, true);
+  assert.equal(parseObject(schema, { ...good, value: 'x' }).ok, false);
+  assert.equal(parseObject(schema, { seq: 2 }).ok, false);
+  assert.equal(parseObject(schema, { platform_key_id: 'pk_x' }).ok, false);
+  assert.equal(parseEventData('box.notice', { code: 'spare_undo_failed', text: 'key switched off by mistake is still off' }).ok, true);
 });
 
 test('KBOX-72 settle step 3 a verifier that never answers does not leave the spare off: it is reactivated, kept bound and held, with no notice', async (t) => {
   const { s, keyref } = await armed(t);
   const spare = addBound(s, keyref, 'RRR1');
-  s.verifier.script.push('unreachable', 'unreachable', 'unreachable');
+  s.verifier.script.push('ok', 'unreachable', 'unreachable', 'unreachable');
   await settleByTick(s);
   assert.deepEqual(calls(s), ['inactive pk_RRR1', 'active pk_RRR1']);
   assert.equal(s.control.keys.get('pk_RRR1')?.status, 'active');
@@ -288,6 +439,86 @@ test('KBOX-72 settle step 3 a verifier that never answers does not leave the spa
   assert.deepEqual([row.status, row.platformKeyId, row.platformState], ['held', 'pk_RRR1', 'active']);
   assert.equal(notices(s.w, 'spare_bind_undone'), 0);
   assert.deepEqual(detailsOf(s, 'spare.unbound'), []);
+});
+
+test('KBOX-72 ruling: step 2 unreachable may have landed, so step 3 asks; rejected means it landed and the spare is held inactive, with no reactivation', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = addBound(s, keyref, 'ZD01');
+  s.control.tell('pk_ZD01', 'unreachable');
+  s.verifier.script.push('ok', 'rejected');
+  const waits = await settleByTick(s);
+  assert.equal(waits, 1);
+  assert.deepEqual(calls(s), ['inactive pk_ZD01']);
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.platformState, row.platformKeyId], ['held', 'inactive', 'pk_ZD01']);
+});
+
+test('KBOX-72 ruling: step 2 unreachable then a verifier that still accepts, or never answers: the id is set active again, the binding kept, no notice, and the state active on done', async (t) => {
+  for (const verdicts of [['ok', 'ok', 'ok'], ['unreachable', 'unreachable', 'unreachable']] as const) {
+    const { s, keyref } = await armed(t);
+    const spare = addBound(s, keyref, 'ZE01');
+    s.control.tell('pk_ZE01', 'unreachable');
+    s.verifier.script.push('ok', ...verdicts);
+    const waits = await settleByTick(s);
+    assert.equal(waits, ACTIVATION_SETTLE_TRIES, verdicts[0]);
+    assert.deepEqual(calls(s), ['inactive pk_ZE01', 'active pk_ZE01'], verdicts[0]);
+    const row = spareOf(s, keyref, spare.seq);
+    assert.deepEqual([row.status, row.platformState, row.platformKeyId], ['held', 'active', 'pk_ZE01'], verdicts[0]);
+    assert.equal(notices(s.w, 'spare_bind_undone'), 0, verdicts[0]);
+    assert.equal(notices(s.w, 'spare_undo_failed'), 0, verdicts[0]);
+    assert.deepEqual(detailsOf(s, 'spare.unbound'), [], verdicts[0]);
+  }
+});
+
+test('KBOX-72 ruling: step 2 unreachable, then a reactivation that is not answered done: the state is unknown and the binding kept', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = addBound(s, keyref, 'ZF01');
+  s.control.tell('pk_ZF01', 'unreachable', 'unreachable');
+  await settleByTick(s);
+  assert.deepEqual(calls(s), ['inactive pk_ZF01', 'active pk_ZF01']);
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.platformState, row.platformKeyId], ['held', 'unknown', 'pk_ZF01']);
+  assert.equal(notices(s.w, 'spare_bind_undone') + notices(s.w, 'spare_undo_failed'), 0);
+});
+
+test('KBOX-72 ruling: a verifier that throws at every step 3 ask still leads to the reactivation: the id is set active again and the binding kept', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = addBound(s, keyref, 'ZG01');
+  s.verifier.script.push('ok', 'throw', 'throw', 'throw');
+  await settleByTick(s);
+  assert.deepEqual(calls(s), ['inactive pk_ZG01', 'active pk_ZG01']);
+  assert.equal(s.control.keys.get('pk_ZG01')?.status, 'active');
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.platformState, row.platformKeyId], ['held', 'active', 'pk_ZG01']);
+});
+
+test('KBOX-72 ruling: a reactivation that throws in the step-3 path keeps the binding, records unknown, returns the spare to held, and is audited settle_failed', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = addBound(s, keyref, 'ZH01');
+  s.verifier.script.push('ok', 'unreachable', 'unreachable', 'unreachable');
+  s.control.throwOn('pk_ZH01', 2);
+  await settleByTick(s);
+  assert.deepEqual(s.control.arrived.map((c) => c.to), ['inactive', 'active']);
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.platformState, row.platformKeyId], ['held', 'unknown', 'pk_ZH01']);
+  assert.equal(settleFailures(s), 1);
+});
+
+test('KBOX-72 ruling: an audit write that throws after step 2 answered done does not skip step 3 nor, on ok, the undo; the failure is audited settle_failed after', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = wrongBinding(s, keyref);
+  s.w.parts.db.exec(
+    `CREATE TRIGGER audit_fails BEFORE INSERT ON audit WHEN NEW.action = 'spare.state_set' AND json_extract(NEW.detail_json, '$.to') = 'inactive' BEGIN SELECT RAISE(ABORT, 'the audit store failed'); END`,
+  );
+  const waits = await settleByTick(s);
+  assert.equal(waits, ACTIVATION_SETTLE_TRIES, 'step 3 ran');
+  assert.deepEqual(calls(s), ['inactive pk_wrong', 'active pk_wrong']);
+  assert.equal(s.control.keys.get('pk_wrong')?.status, 'active', 'the key switched off by mistake is on again');
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.platformKeyId, row.platformState], ['held', null, 'active']);
+  assert.equal(notices(s.w, 'spare_bind_undone'), 1);
+  assert.deepEqual(detailsOf(s, 'spare.state_set').map((d) => [d['to'], d['outcome']]), [['active', 'done']]);
+  assert.equal(settleFailures(s), 1);
 });
 
 // --- the deletion's open, and the take, while a spare is settling ---------------------------------------------------------------------
@@ -363,7 +594,82 @@ test('KBOX-72 KBOX-71 a key whose only spare is settling has no usable spare: a 
   await finish(s);
 });
 
+// A run's first (b) is reached inside `start` itself (the drive runs to the claim before its first wait), so the window between `start`'s usable
+// check and a (b) opens at the run's next (b): here, while (d) asks the verifier about the first spare, which it then rejects.
+test('KBOX-72 KBOX-71 ruling: a run whose only remaining spare goes settling after start and before its (b) fails pool_exhausted and never claims the settling spare', async (t) => {
+  const { s, keyref } = await armed(t);
+  addBound(s, keyref, 'ZI01');
+  const only = addBound(s, keyref, 'ZI02');
+  s.verifier.script.push(() => {
+    assert.equal(s.w.rotation.spares.transition(keyref, only.seq, { status: 'held' }, { status: 'settling' }), true, 'it goes settling after start');
+    return 'rejected';
+  });
+  s.w.rotation.orchestrator.start({ keyref, origin: 'spare' });
+  await s.w.rotation.orchestrator.idle();
+  const run = s.w.rotation.store.runs().find((r) => r.keyref === keyref);
+  assert.deepEqual([run?.state, run?.reasonCode], ['failed', 'pool_exhausted']);
+  const row = spareOf(s, keyref, only.seq);
+  assert.deepEqual([row.status, row.runId], ['settling', null]);
+});
+
 // --- one job, never in front of anything -----------------------------------------------------------------------------------------------
+
+test('KBOX-72 ruling: stop() with a job running finishes the spare it works on and starts no other, and idle() then resolves', async (t) => {
+  const { s, keyref } = await armed(t);
+  const first = addBound(s, keyref, 'ZJ01');
+  const second = addBound(s, keyref, 'ZJ02');
+  await heldAtPlatform(s);
+  // The production stopper: the one `run()` returns.
+  s.w.rotation.run()();
+  s.control.release();
+  await finish(s);
+  assert.deepEqual(calls(s), ['inactive pk_ZJ01'], 'no new spare was started');
+  assert.deepEqual([spareOf(s, keyref, first.seq).status, spareOf(s, keyref, first.seq).platformState], ['held', 'inactive'], 'the current spare ran to its end');
+  assert.deepEqual([spareOf(s, keyref, second.seq).status, spareOf(s, keyref, second.seq).platformState], ['held', 'active']);
+});
+
+test('KBOX-72 ruling: start() never throws: a store that fails while it looks for a target is audited settle_failed, no job is asked for, and the submit that held a value answers as without the job', async (t) => {
+  const { s, keyref } = await armed(t);
+  // Another key sorted before this one, with a bound spare, whose stored record can no longer be read.
+  const broken = seedKey(s.w, { name: 'AAA', class: 'admin' });
+  assert.ok(broken < keyref);
+  addBound(s, broken, 'ZK01');
+  s.w.parts.db.prepare('UPDATE rotation_keys SET scope_json = ? WHERE keyref = ?').run('not json', broken);
+  const id = await openTask(s.w, keyref);
+  // Held unbound (no platform key lists it), so it is never a target itself.
+  s.verifier.script.push('ok');
+  const standing = s.w.clock.pendingTimers;
+  const reply = await send(s.w, id, { values: [app('ZK02')] });
+  assert.equal(reply.status, 200, reply.body);
+  assert.equal(s.w.rotation.spares.get(keyref, 1)?.status, 'held');
+  assert.equal(s.w.clock.pendingTimers, standing, 'no job was asked for');
+  assert.equal(settleFailures(s), 1);
+  assert.deepEqual(s.control.arrived, []);
+});
+
+// --- P1 and the registry check -------------------------------------------------------------------------------------------------------
+
+test('KBOX-72 ruling P1: an entry whose holdsInactive is empty never keeps a spare inactive, even with every probe proven', async (t) => {
+  const s = await spareWorld(t, { proven: (p) => p.unverified, holdsInactive: () => [] });
+  const keyref = seedKey(s.w, { name: 'APP', class: 'admin' });
+  const spare = addBound(s, keyref, 'ZL01');
+  const before = spareOf(s, keyref, spare.seq);
+  await settleByTick(s);
+  assert.deepEqual(s.control.arrived, []);
+  assert.deepEqual(spareOf(s, keyref, spare.seq), before);
+});
+
+test('KBOX-72 ruling: the registry check refuses an entry whose holdsInactive lacks one of its bindsWith ids, and the real registry passes it', async (t) => {
+  assert.deepEqual(checkRegistry(REGISTRY), { ok: true });
+  const { probes } = await spareWorld(t);
+  const real = createAnthropicEntry({ http: refusingAdapterHttp });
+  const control = (holdsInactive: readonly string[]): PlatformEntry => ({ ...real, spares: new SettleControl({ bindsWith: probes.bindsWith, holdsInactive }) });
+  assert.deepEqual(checkRegistry([control(probes.holdsInactive)]), { ok: true }, 'the control: the six, which hold the three');
+  for (const missing of probes.bindsWith) {
+    assert.deepEqual(checkRegistry([control(probes.holdsInactive.filter((p) => p !== missing))]), { ok: false, code: 'spare_probes_bad', platform: ANTHROPIC }, missing);
+  }
+  assert.deepEqual(checkRegistry([control([])]), { ok: false, code: 'spare_probes_bad', platform: ANTHROPIC }, 'an empty list lacks them all');
+});
 
 test('KBOX-72 the job is not doubled when a status call never answers: later ticks join it, and the tick itself returns at once', async (t) => {
   const { s, keyref } = await armed(t);
