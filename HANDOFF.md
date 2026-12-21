@@ -86,7 +86,9 @@ outside the repo.
     `key-routes` (`/api/keys`, `/api/rotations`), `deliveries`, `paste`, `new-key`, `held-values` (revision 8's paste guards: a
     paste of a value the box already holds, or of the wrong kind, is refused before the verifier).
   - Spare pool (KBOX-68..74): `spare-store` (table `key_spares`, meta.db migration 4; every `key_spares` statement lives here, a
-    source-scan test holds that; in-transaction writers the rotation and deletion stores call).
+    source-scan test holds that; in-transaction writers the rotation and deletion stores call; `liveSpareRows` for the relay
+    scanner), `spare-ending` (the deletion's ender for spares). The `SpareControl` port is in `src/ports/issuer.ts`; Anthropic's
+    adapter is `src/platforms/anthropic/spares.ts`.
   - Deletion: `key-delete` (the check, executor, page facts, start-up settle), `delete-run`, `deletion-store`.
   - Executors and identity: `key-executors`, `vercel-routes` (`POST /api/vercel/{projects,domains,settings}`), `box-keys`,
     `identity-routes`, `grant-checks`. Share: `share-source`, `share-writer` (`GET /api/share`, `share.version`).
@@ -140,12 +142,10 @@ outside the repo.
 ## Remaining
 
 1. Revision 6's pool units (KBOX-68..74; the owner accepted all seven of its decisions on 2026-12-20, the "Owner decisions" paragraph
-   at the end of revision 6). `spare-store` is on main. Built and reviewed on local branches, not on main, each with uncommitted fixes
-   whose proof runs are queued: `unit/spare-control` (the `SpareControl` port and the Anthropic adapter; `b544d13` clarifies that a
-   failure to read the master propagates and is never relabelled as a platform answer), `unit/spare-watch` (the relay scanner watches
-   live spares; the fix moves `liveSpareRows` into `spare-store.ts`), `unit/spare-delete` (spares end with their key; `0aa7a14`: the
-   evidence alone decides a batch, and the page line is singular for one spare). They land stacked in that order, spare-delete rebased
-   onto the other two. Not started: `spare-paste` (worker-complex, with `retire-rev6-pins` commit B; it maps `spare_id_live`, skips
+   at the end of revision 6). On main: `spare-store`, `spare-control` (the `SpareControl` port and the Anthropic adapter; a failure to
+   read the master propagates and is never relabelled as a platform answer), `spare-watch` (the relay scanner holds every live spare's
+   value; `liveSpareRows` is in `spare-store.ts`) and `spare-delete` (spares end with their key; the evidence alone decides a batch).
+   Next: `spare-paste` (worker-complex, with `retire-rev6-pins` commit B; brief outside the repo; it maps `spare_id_live`, skips
    segment-refused ids, and re-checks `key_deleting` with no await before its insert), `spare-take`, `spare-inactive`, `spare-upkeep`
    (carries the abandoned-deletion low-water test), and `probe-rev6` (the owner, with the Anthropic admin key; inactive storage stays off
    until it passes). Every caller treats a `SpareControl` throw as its own step failure. Known limit: `listAll` is all-or-nothing.
@@ -245,6 +245,10 @@ outside the repo.
 
 ## Recent
 
+- `spare-control`, `spare-watch`, `spare-delete` (`93e59e5`..`34065d6`, one gate for the stack): KBOX-70, KBOX-72 (the port and
+  the Anthropic adapter), KBOX-74, with spec clarifications for KBOX-72 and KBOX-74. One pre-existing support file gained optional
+  members (`test/support/delete-world.ts`: a vault wrapper, entry overrides; disclosed). Admin-shaped fixtures are built from
+  `ANTHROPIC_ADMIN_PREFIX` at run time: the gate's secrets check refuses a key-shaped literal. Test count 1923 to 1976.
 - `spare-store` (`8731df4`..`127ad2c`): table `key_spares` (meta.db migration 4), `src/shell/spare-store.ts`, reserved platform ids
   of spares. `61e3049` is `retire-rev6-pins` commit A (S-795): the version-3 and table-list pins that migration 4 turns red, the newest
   version now pinned in `test/migrations-v4.test.ts`. Gate PASS, test count 1801 to 1923.
