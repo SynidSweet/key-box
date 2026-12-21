@@ -11,7 +11,7 @@ import type { Clock, Scheduler } from '../ports/clock.ts';
 import type { EventLog } from '../ports/events.ts';
 import type { Lent } from '../ports/types.ts';
 import type { Vault } from '../ports/vault.ts';
-import { ApiError } from '../pure/errors.ts';
+import { ApiError, VaultError } from '../pure/errors.ts';
 import { SPARE_NOTICES } from '../pure/schemas.ts';
 import { ACTIVATION_SETTLE_MS, ACTIVATION_SETTLE_TRIES, SPARE_DEATHS_PER_RUN, TAKE_DEATHS, spareRef, usable } from '../pure/spares.ts';
 import type { DeadCode } from '../pure/spares.ts';
@@ -42,6 +42,10 @@ export interface SpareTaker {
    * spare was taken with it: the caller then rolls back as today, leaving the generation `grace`.
    */
   giveBack(run: RunRow, io: TakeIo): Promise<'returned' | 'not_taken'>;
+}
+
+/** The tick's half of the module: the parts of the sweep that KBOX-71 builds (`KBOX-73` adds its own). The orchestrator never sees them. */
+export interface SpareSweep {
   /** The tick's sweep: a spare still `claimed` by a run that ended goes back to `held`, or becomes `taken` when the run's gen_new has a row. */
   releaseEnded(): void;
   /**
@@ -73,7 +77,7 @@ const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.leng
 /** What (c) came to: switched on, dead (the next one is tried), or the run's failure. */
 type Activation = { readonly then: 'on' } | { readonly then: 'dead' } | TakeResult;
 
-export function createSpareTaker(deps: SpareTakerDeps): SpareTaker {
+export function createSpareTaker(deps: SpareTakerDeps): SpareTaker & SpareSweep {
   const { store, spares, vault } = deps;
   const now = (): number => deps.clock.now();
   const sleep = (ms: number): Promise<void> =>
@@ -94,9 +98,19 @@ export function createSpareTaker(deps: SpareTakerDeps): SpareTaker {
   }
 
   /** The run's spare as it ends: back to `held`, or `taken` with gen_new when that generation has a row (never a generation's value in the pool). */
-  function release(run: RunRow, spare: Spare): void {
+  function release(run: RunRow, spare: Spare): boolean {
     const stored = store.gen(run.keyref, run.genNew) !== undefined;
-    spares.transition(run.keyref, spare.seq, mine(run), stored ? { status: 'taken', takenGen: run.genNew } : { status: 'held' });
+    return spares.transition(run.keyref, spare.seq, mine(run), stored ? { status: 'taken', takenGen: run.genNew } : { status: 'held' });
+  }
+
+  /** The spare's own file, lent: undefined only when the vault answers that it is absent (`unknown_key`). Any other throw is the step's own failure. */
+  function lendSpare(run: RunRow, spare: Spare): Lent | undefined {
+    try {
+      return vault.lend(spareRef(run.keyref), spare.seq);
+    } catch (error) {
+      if (error instanceof VaultError && error.failure === 'unknown_key') return undefined;
+      throw error;
+    }
   }
 
   /** (b): the spare this run claimed, or the first usable one claimed now; none, or the run's deaths spent, fails the run. */
@@ -207,10 +221,11 @@ export function createSpareTaker(deps: SpareTakerDeps): SpareTaker {
       const info = store.keyInfo(run.keyref);
       const kit = head === undefined ? undefined : kitFor(deps, head);
       if (head === undefined || info === undefined || kit === undefined) return failed('no_adapter');
-      // (a) Stored: a spare still claimed by this run becomes taken (a guard: the take's one transaction makes that state unreachable).
+      // (a) Stored: a spare still claimed by this run becomes taken (a guard: the take's one transaction makes that state unreachable). A write
+      // that changes no row fails the run: this guard is the one defence of "never a generation's value back in the pool".
       if (store.gen(run.keyref, run.genNew) !== undefined) {
         const held = claimedBy(run);
-        if (held !== undefined) release(run, held);
+        if (held !== undefined && !release(run, held)) return MOVED;
         return ADVANCE;
       }
       for (;;) {
@@ -223,19 +238,22 @@ export function createSpareTaker(deps: SpareTakerDeps): SpareTaker {
           if (on.then !== 'on') return on;
           activated = true;
         }
-        const value = tryLend(vault, spareRef(run.keyref), spare.seq);
-        // A spare whose file is gone cannot be taken: it is dead `lost`, as the sweep would mark it, and is not one of the run's deaths.
-        if (!value.ok) {
+        const value = lendSpare(run, spare);
+        // A spare whose file is gone cannot be taken: it is dead `lost`, as the sweep would mark it, and is not one of the run's deaths. The
+        // sweep never sees a row that is already dead, so the run's first lost spare sends the one `spare_lost` notice.
+        if (value === undefined) {
+          const first = deathsOf(run, ['lost']) === 0;
           if (!kill(run, spare, 'lost')) return MOVED;
+          if (first) deps.events.append('box.notice', { code: 'spare_lost', text: SPARE_NOTICES.spare_lost });
           continue;
         }
-        const same = await duplicate(head, value.value);
+        const same = await duplicate(head, value);
         if (same === 'unreadable') return failed('cannot_compare');
         if (same === 'same') {
           if (!kill(run, spare, 'duplicate')) return MOVED;
           continue;
         }
-        const verdict = await verify(head, info, kit, value.value, activated);
+        const verdict = await verify(head, info, kit, value, activated);
         if (typeof verdict === 'object') return verdict;
         if (verdict === 'unreachable') return failed('verifier_unreachable');
         if (verdict === 'rejected') {
@@ -244,7 +262,7 @@ export function createSpareTaker(deps: SpareTakerDeps): SpareTaker {
           if (first) deps.events.append('box.notice', { code: 'spare_dead', text: SPARE_NOTICES.spare_dead });
           continue;
         }
-        return stash(run, info, spare, value.value, io);
+        return stash(run, info, spare, value, io);
       }
     },
 
@@ -282,9 +300,10 @@ export function createSpareTaker(deps: SpareTakerDeps): SpareTaker {
         const gen = store.gen(spare.keyref, spare.takenGen);
         if (gen !== undefined && !SETTLED.has(gen.status)) continue;
         // At the promote of the generation: the key's expiry is the spare's (null when unbound), written before the file goes, so a crash repeats it.
-        if (gen?.status === 'current' && store.key(spare.keyref)?.genCurrent === gen.gen) store.setExpiry(spare.keyref, spare.expiresAt);
+        // A changed expiry already wrote the key's `key.changed` (`setExpiry`); the sweep writes exactly one for the key, after no await.
+        const expiryWrote = gen?.status === 'current' && store.key(spare.keyref)?.genCurrent === gen.gen && store.setExpiry(spare.keyref, spare.expiresAt);
         vault.retire(spareRef(spare.keyref), spare.seq);
-        deps.events.append('key.changed', { keyref: spare.keyref });
+        if (!expiryWrote) deps.events.append('key.changed', { keyref: spare.keyref });
       }
     },
   };

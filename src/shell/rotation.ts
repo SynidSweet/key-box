@@ -38,6 +38,7 @@ import type { KeyHead, RotationStore } from './rotation-store.ts';
 import { createsByPaste, isPasteSource as pasteSource, kitFor, overlapOf, proposalRefusal, rotationSourceOf, usableSpares } from './rotation-ports.ts';
 import type { RotationRefusal, RotationSource } from './rotation-ports.ts';
 import { createSpareTaker } from './spare-take.ts';
+import type { SpareSweep } from './spare-take.ts';
 import type { PlatformSource, Point } from './rotation-ports.ts';
 
 const HOUR_MS = 3600_000;
@@ -120,6 +121,8 @@ export function openRotation(deps: RotationDeps): Rotation {
   const deletionDriver = createDeletionDriver({ store, ledgers, spares, source: deps.source, vault: parts.vault, audit: deps.audit, events: parts.events, push: deps.push, clock: deps.clock, approvals: deps.approvalRecords, expireNaming });
   // KBOX-71: step 3 of a run of origin `spare`, over the same meta.db, vault and platform source as the orchestrator.
   const taker = createSpareTaker({ ...deps.source, store, spares, vault: parts.vault, clock: deps.clock, scheduler: deps.scheduler, audit: deps.audit, events: parts.events });
+  /** The tick sees the taker only through its sweep port. */
+  const sweep: SpareSweep = taker;
   const orchestrator = createOrchestrator({ ...deps.source, store, meta: parts.meta, vault: parts.vault, clock: deps.clock, scheduler: deps.scheduler, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, deletion: deletionDriver, spares: taker, ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }), ...(deps.federation === undefined ? {} : { federation: deps.federation }) });
   const reconciler = createReconciler({ ...deps.source, store, audit: deps.audit, events: parts.events, clock: deps.clock, orchestrator });
   const watch = createProofWatch({ ...deps.source, store, ledgers, vault: parts.vault, audit: deps.audit, clock: deps.clock, scheduler: deps.scheduler });
@@ -262,8 +265,8 @@ export function openRotation(deps: RotationDeps): Rotation {
   const tick = (): void => {
     scheduled('tick', 'tick_failed', () => deps.approvals.sweep());
     // KBOX-71, KBOX-73 the tick's sweep, each part in its own guard: spares left claimed by ended runs, then the files of settled taken spares.
-    scheduled('tick', 'tick_failed', () => taker.releaseEnded());
-    scheduled('tick', 'tick_failed', () => taker.cleanTaken());
+    scheduled('tick', 'tick_failed', () => sweep.releaseEnded());
+    scheduled('tick', 'tick_failed', () => sweep.cleanTaken());
     scheduled('tick', 'tick_failed', () => {
       const now = deps.clock.now();
       const waiting = new Set(parts.meta.snapshot().approvals.map((a) => a.slot));
