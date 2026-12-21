@@ -208,7 +208,7 @@ function deletionLines(facts: DeletionFacts | undefined): string[] {
     ...(facts.targets.length === 0 ? [] : [`Apps that read it from ${facts.targets.join(', ')} stop working.`]),
     ...(facts.grants ? ['Machines granted it lose relay use at once.'] : []),
     ...(facts.midChange ? ['It is in the middle of a key change; the new key and the old one are both ended.'] : []),
-    ...(facts.spares === undefined || facts.spares === 0 ? [] : [`It has ${facts.spares} spare keys; they are ended too.`]),
+    ...(facts.spares === undefined || facts.spares === 0 ? [] : [facts.spares === 1 ? 'It has 1 spare key; it is ended too.' : `It has ${facts.spares} spare keys; they are ended too.`]),
   ];
 }
 

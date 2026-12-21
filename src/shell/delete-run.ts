@@ -17,7 +17,7 @@ import type { Ender, RevokeTarget } from './revoke-confirm.ts';
 import { kitFor, revokeMasterOf } from './rotation-ports.ts';
 import type { DeletePoint, PlatformKit, PlatformSource } from './rotation-ports.ts';
 import type { GenRow, KeyHead, RotationStore, RunRow } from './rotation-store.ts';
-import { RETRIED, endSpares, endedByBox, liveSparesOf, spareTargetOf } from './spare-ending.ts';
+import { endSpares, endedByBox, liveSparesOf, spareTargetOf } from './spare-ending.ts';
 import type { Spare, SpareStore } from './spare-store.ts';
 
 /** The least time between the two dead verdicts (ruling M1: enforced, a restart included). */
@@ -159,10 +159,10 @@ export function createDeletionDriver(deps: DeletionRunDeps): DeletionDriver {
     if (fresh.deadSeenAt === null) {
       for (const { target } of genMembers) await end(target);
       // A throw from the spare control is this step's own failure: it reaches the orchestrator, which audits it and tries the run again.
-      const ended = await endSpares(kit, batchSpares, master);
-      for (const { spare, outcome } of ended) deps.audit.append({ action: 'spare.state_set', subject: run.keyref, at: now(), detail: { seq: spare.seq, to: 'inactive', outcome, outside: false } });
+      // Each answer is audited as it comes; none holds the batch back or lets it through: the evidence alone decides (KBOX-74).
+      await endSpares(kit, batchSpares, master, ({ spare, outcome }) => deps.audit.append({ action: 'spare.state_set', subject: run.keyref, at: now(), detail: { seq: spare.seq, to: 'inactive', outcome, outside: false } }));
       await ctx.point('delete_end_called');
-      if (ended.some((e) => RETRIED.includes(e.outcome)) || !(await allRevoked(members))) return unconfirmed(run, fresh, head, kit, live, spares, ctx);
+      if (!(await allRevoked(members))) return unconfirmed(run, fresh, head, kit, live, spares, ctx);
       ledgers.setDeadSeen(run.runId, now());
       await ctx.point('delete_dead_seen');
       ctx.later(DEAD_GAP_MS);

@@ -11,9 +11,6 @@ import type { PlatformKit } from './rotation-ports.ts';
 import type { KeyHead, KeyInfo } from './rotation-store.ts';
 import type { Spare, SpareStore } from './spare-store.ts';
 
-/** The answers of the platform that the deletion tries again on its own backoff; `done` and `absent` count as ended. */
-export const RETRIED: readonly SpareStatusOutcome[] = ['refused', 'master_refused', 'unreachable'];
-
 /** The key's spares that count as live values of its deletion: not `proven`, with a value file in the vault (every other status included). */
 export function liveSparesOf(spares: Pick<SpareStore, 'list'>, vault: Pick<Vault, 'generations'>, keyref: string): readonly Spare[] {
   const files = new Set(vault.generations(spareRef(keyref)));
@@ -34,16 +31,15 @@ export interface SpareEnding {
 }
 
 /**
- * Sets every spare the box ends `inactive`, one call each, in order, and answers each outcome. A throw (the master unreadable, the one thing
- * the port does not answer as an outcome, KBOX-72) is not caught here: it is the deletion step's own failure.
+ * Sets every spare the box ends `inactive`, one call each, in order, and hands each outcome to `record` as it comes, before the next call. The
+ * outcome decides nothing (the evidence alone does). A throw (the master unreadable, the one thing the port does not answer as an outcome,
+ * KBOX-72) is not caught here: it is the deletion step's own failure, and the outcomes already recorded stay.
  */
-export async function endSpares(kit: PlatformKit, spares: readonly Spare[], master: Lent): Promise<readonly SpareEnding[]> {
+export async function endSpares(kit: PlatformKit, spares: readonly Spare[], master: Lent, record: (ending: SpareEnding) => void): Promise<void> {
   const control = kit.spares;
-  const ended: SpareEnding[] = [];
-  if (control === undefined) return ended;
+  if (control === undefined) return;
   for (const spare of spares) {
     if (spare.platformKeyId === null) continue;
-    ended.push({ spare, outcome: await control.setStatus(spare.platformKeyId, 'inactive', master) });
+    record({ spare, outcome: await control.setStatus(spare.platformKeyId, 'inactive', master) });
   }
-  return ended;
 }

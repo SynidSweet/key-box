@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import type { Issuer, IssuerCapabilities, KeyListing, KeyLister, PlatformKeyInfo, Verifier } from '../../src/ports/issuer.ts';
 import type { BoxMadeKey, PlatformEntry } from '../../src/ports/platform.ts';
+import type { Vault } from '../../src/ports/vault.ts';
 import type { KeyClass, KeyShape, Lent, Scope } from '../../src/ports/types.ts';
 import type { Action } from '../../src/pure/actions.ts';
 import { openApproveCore } from '../../src/shell/approve-core.ts';
@@ -126,6 +127,8 @@ export interface DeleteWorldOptions {
   readonly fake?: Partial<PlatformEntry>;
   /** Fields that replace the paste-only entry's own. */
   readonly pasted?: Partial<PlatformEntry>;
+  /** The vault rotation is given, made over the real one (a file that is listed but cannot be lent). */
+  readonly vault?: (real: Vault) => Vault;
 }
 
 export interface DeleteWorld extends World {
@@ -213,7 +216,7 @@ export async function deleteWorld(t: TestContext, options: DeleteWorldOptions = 
     };
   };
   const open = (approve: ApproveCore, source: PlatformSource): Rotation =>
-    openRotation({ parts: w.parts, approvals: approve.approvals, approvalRecords: approve.approvals, approvers: approve.approvers, push: w.push, clock: w.clock, scheduler: w.clock, random: seededRandom(17), audit: w.parts.audit, source, checkpoint });
+    openRotation({ parts: options.vault === undefined ? w.parts : { ...w.parts, vault: options.vault(w.parts.vault) }, approvals: approve.approvals, approvalRecords: approve.approvals, approvers: approve.approvers, push: w.push, clock: w.clock, scheduler: w.clock, random: seededRandom(17), audit: w.parts.audit, source, checkpoint });
 
   const source = sourceOver();
   const first = open(w.core, source);

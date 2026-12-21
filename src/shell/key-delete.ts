@@ -7,7 +7,7 @@ import type { Random } from '../ports/random.ts';
 import type { Vault } from '../ports/vault.ts';
 import type { Action } from '../pure/actions.ts';
 import { ApiError } from '../pure/errors.ts';
-import { IN_POOL } from '../pure/spares.ts';
+import { IN_POOL, spareRef } from '../pure/spares.ts';
 import type { DeletionFacts, PageContext } from '../pure/words.ts';
 import type { Approvals, Executor } from './approvals.ts';
 import type { DeletionStore } from './deletion-store.ts';
@@ -81,12 +81,12 @@ export function createKeyDelete(deps: KeyDeleteDeps): KeyDelete {
 
   /**
    * Every live generation has a proof path on proven evidence; a master's own current generation only by the verifier. So has every live spare
-   * (KBOX-74): the verifier while its file exists (it does, by definition), or the lister while it is bound.
+   * (KBOX-74): the verifier while its file can be lent, or the lister while it is bound.
    */
   const provable = (head: KeyHead, kit: PlatformKit, live: readonly GenRow[], spares: readonly Spare[]): boolean => {
     const kind = kindOfStored(store.keyInfo(head.keyref));
     const gens = live.every((g) => revokedPath(kit, kind, g.platformKeyId, tryLend(deps.vault, head.keyref, g.gen).ok, !(head.class === 'master' && g.status === 'current')) !== undefined);
-    return gens && spares.every((s) => revokedPath(kit, kind, s.platformKeyId, true, true) !== undefined);
+    return gens && spares.every((s) => revokedPath(kit, kind, s.platformKeyId, tryLend(deps.vault, spareRef(head.keyref), s.seq).ok, true) !== undefined);
   };
 
   const masterRefusal = (head: KeyHead): Refusal | undefined => {

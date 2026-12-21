@@ -11,8 +11,11 @@ import type { Action } from '../src/pure/actions.ts';
 import { ApiError } from '../src/pure/errors.ts';
 import { spareRef } from '../src/pure/spares.ts';
 import { renderPage } from '../src/pure/words.ts';
+import type { Vault } from '../src/ports/vault.ts';
 import { createDeletionStore } from '../src/shell/deletion-store.ts';
+import { createKeyDelete } from '../src/shell/key-delete.ts';
 import type { TestContext } from 'node:test';
+import { seededRandom } from './kit/index.ts';
 import { FakeSpareControl } from './fakes/anthropic-keys-admin.ts';
 import { EVIDENCE_PROBE, MINUTE, deleteWorld } from './support/delete-world.ts';
 import type { DeleteWorld, DeletePlatform } from './support/delete-world.ts';
@@ -40,6 +43,18 @@ class LinkedControl extends FakeSpareControl {
 class FailingControl extends LinkedControl {
   override setStatus(): Promise<SpareStatusOutcome> {
     return Promise.reject(new Error('the master store failed'));
+  }
+}
+
+/** A control that answers `done` for every spare but one, whose call throws (the master store failed on it). */
+class ThrowingOn extends LinkedControl {
+  private readonly failing: string;
+  constructor(failing: string) {
+    super();
+    this.failing = failing;
+  }
+  override setStatus(id: string, to: 'active' | 'inactive', master: Lent): Promise<SpareStatusOutcome> {
+    return id === this.failing ? Promise.reject(new Error('the master store failed')) : super.setStatus(id, to, master);
   }
 }
 
@@ -166,17 +181,24 @@ test('KBOX-74 the open transaction kills the held, settling and claimed spares d
   );
 });
 
-test('KBOX-74 an open refused run_exists kills no spare', async (t) => {
+test('KBOX-74 the deletion executor whose open is refused run_exists (a run opened after its check) answers run_open and kills no spare', async (t) => {
   const { w, control } = await world(t);
   const spare = plant(w, control, KEYREF);
-  w.rotation.store.openRun({ runId: 'run_0000000000000001', keyref: KEYREF, state: 'pushing', genOld: 1, genNew: 2, intentName: 'kbox_x', origin: 'owner' });
-  const ledgers = createDeletionStore(w.parts.db, w.clock, w.parts.hub);
-  assert.throws(
-    () => ledgers.open({ approvalId: 'apr_AAAAAAAAAAAAAAAA', keyref: KEYREF, platform: 'fake', runId: 'run_0000000000000002', gen: 1, intentName: 'delete_x' }),
-    (e: unknown) => e instanceof ApiError && e.code === 'conflict' && e.detail !== undefined && 'code' in e.detail && e.detail.code === 'run_exists',
-  );
+  const real = createDeletionStore(w.parts.db, w.clock, w.parts.hub);
+  // The race the open guards against: a run of the key appears between the executor's check and its open.
+  const racing = { ...real, open: (input: Parameters<typeof real.open>[0]): void => {
+    w.rotation.store.openRun({ runId: 'run_0000000000000001', keyref: KEYREF, state: 'pushing', genOld: 1, genNew: 2, intentName: 'kbox_x', origin: 'owner' });
+    real.open(input);
+  } };
+  const deletion = createKeyDelete({
+    store: w.rotation.store, ledgers: racing, source: w.source, vault: w.parts.vault, spares: w.rotation.spares, meta: w.parts.meta, approvals: w.approve.approvals,
+    expireNaming: () => undefined, orchestrator: { isLeased: () => false, launch: () => undefined }, audit: w.parts.audit, clock: w.clock, random: seededRandom(5),
+  });
+  const result = await deletion.executor({ approvalId: 'apr_AAAAAAAAAAAAAAAA', revision: 1, action: del(KEYREF), requester: { kind: 'token', label: 'ctl-1' }, proof: undefined });
+  assert.deepEqual(result, { result: 'failed', reason: 'run_open' });
   assert.equal(statusOf(w, spare.seq), 'held');
   assert.equal(deadCodeOf(w, spare.seq), null);
+  assert.deepEqual(w.audits('spare.dead'), []);
 });
 
 // ------------------------------------------------------------------------------------------------------ the first batch and the ender
@@ -275,6 +297,64 @@ test('KBOX-74 done and absent count as ended; refused, unreachable and master_re
   );
   assert.equal(stored(w), false);
 });
+
+for (const outcome of ['refused', 'master_refused'] as const) {
+  test(`KBOX-74 a bound spare that answers ${outcome} while its value is rejected is proven by the evidence after two dead verdicts, with one state_set row and no retry first`, async (t) => {
+    const { w, control } = await world(t);
+    const spare = plant(w, control, KEYREF, 'sk-dead');
+    control.tell('sk-dead', outcome, outcome, outcome);
+    w.platform.pasted.delete(spare.value); // the owner archived it by hand: the verifier rejects it whatever the call answers
+    await w.approveDelete(KEYREF);
+    await w.pass(MINUTE);
+    assert.equal(statusOf(w, spare.seq), 'proven', 'the answer never holds the batch back');
+    assert.deepEqual(
+      w.audits('spare.state_set').map((a) => a.detail),
+      [{ seq: spare.seq, to: 'inactive', outcome, outside: false }],
+    );
+    await w.pass(5 * MINUTE);
+    assert.equal(stored(w), false, 'the key was erased');
+  });
+}
+
+test('KBOX-74 each spare.state_set audit is written as its answer comes: a throw on the second spare leaves the first one audited', async (t) => {
+  const { w } = await world(t, new ThrowingOn('sk-2'));
+  const a = plant(w, undefined, KEYREF, 'sk-1');
+  const b = plant(w, undefined, KEYREF, 'sk-2');
+  await w.approveDelete(KEYREF);
+  assert.ok(w.audits('rotation.drive_failed').length >= 1, 'the throw still fails the step');
+  const seqs = w.audits('spare.state_set').map((x) => (x.detail as { seq: number }).seq);
+  assert.ok(seqs.includes(a.seq), 'the first spare was ended and its answer audited');
+  assert.ok(!seqs.includes(b.seq), 'the second one has no answer');
+});
+
+test('KBOX-74 the key.delete_unconfirmed ender weighs a spare the box ends as retirer and an owner-ended spare as owner (the weakest wins, as for generations, whose own ender is issuer)', async (t) => {
+  const { w, control } = await world(t);
+  plant(w, control, KEYREF, 'sk-box');
+  control.tell('sk-box', 'refused');
+  const id = await w.approveDelete(KEYREF);
+  const runId = (w.parts.db.prepare('SELECT run_id FROM key_deletions WHERE approval_id = ?').get(id) as { run_id: string }).run_id;
+  assert.deepEqual(w.audits('key.delete_unconfirmed').map((a) => a.detail), [{ run_id: runId, ender: 'retirer' }]);
+
+  const other = await world(t);
+  plant(other.w, other.control, KEYREF);
+  const otherId = await other.w.approveDelete(KEYREF);
+  const otherRun = (other.w.parts.db.prepare('SELECT run_id FROM key_deletions WHERE approval_id = ?').get(otherId) as { run_id: string }).run_id;
+  assert.deepEqual(other.w.audits('key.delete_unconfirmed').map((a) => a.detail), [{ run_id: otherRun, ender: 'owner' }]);
+});
+
+test('KBOX-74 the check gives a spare a verifier path only when its file can be lent: an unbound spare whose file cannot be lent is cannot_confirm', async (t) => {
+  let lendable = true;
+  const w = await deleteWorld(t, { vault: (real: Vault): Vault => ({ ...real, lend: (ref, gen) => (!lendable && ref === SPARES ? failLend() : real.lend(ref, gen)) }) });
+  await w.addKey();
+  plant(w, undefined, KEYREF);
+  assert.equal(refusal(() => w.rotation.deletion.precheck(del(KEYREF))), 'ok', 'control: the same spare, lendable, has the verifier path');
+  lendable = false;
+  assert.equal(refusal(() => w.rotation.deletion.precheck(del(KEYREF))), 'rejected/cannot_confirm');
+});
+
+function failLend(): never {
+  throw new Error('the vault cannot lend this file');
+}
 
 test('KBOX-74 an unbound spare, and any spare on an entry without spare control, takes the owner path once: one push A and one notice however often the deletion tries again', async (t) => {
   const { w, control } = await world(t);
@@ -397,6 +477,8 @@ const pageLines = (spares?: number): readonly string[] =>
 
 test('KBOX-74 the deletion page says "It has <n> spare keys; they are ended too." when n is above 0 and no word of spares for 0', () => {
   assert.ok(pageLines(2).includes('It has 2 spare keys; they are ended too.'));
+  assert.ok(pageLines(1).includes('It has 1 spare key; it is ended too.'));
+  assert.ok(!pageLines(1).some((l) => /spare keys/.test(l)));
   assert.ok(!pageLines(0).some((l) => /spare/i.test(l)));
   assert.ok(!pageLines().some((l) => /spare/i.test(l)));
 });
