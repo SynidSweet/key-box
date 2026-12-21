@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { AdapterHttp, HttpRequest, HttpResponse } from '../src/ports/http.ts';
 import { HttpTransportError } from '../src/ports/http.ts';
-import type { SpareControl } from '../src/ports/issuer.ts';
+import type { SpareControl, SpareStatusOutcome } from '../src/ports/issuer.ts';
+import type { Lent } from '../src/ports/types.ts';
+import { AUDIT_SCHEMAS } from '../src/pure/schemas.ts';
 import { createAnthropicEntry } from '../src/platforms/anthropic/index.ts';
-import { checkRegistry } from '../src/platforms/registry.ts';
+import { checkRegistry } from '../src/pure/profile.ts';
 import { createStripeEntry } from '../src/platforms/stripe/index.ts';
 import { spareControlContract } from './contracts/spare-control.contract.ts';
 import { FakeSpareControl, fakeKeysAdminApi } from './fakes/anthropic-keys-admin.ts';
@@ -70,6 +72,7 @@ spareControlContract('adapter over the HTTP fake', async (t) => {
     setReachable: (up) => {
       api.down = !up;
     },
+    makeRefuse: (id) => api.script(id, { status: 400, body: '{}' }),
   };
 });
 
@@ -85,6 +88,7 @@ spareControlContract('in-memory fake', () => {
     setReachable: (up) => {
       fake.down = !up;
     },
+    makeRefuse: (id) => fake.tell(id, 'refused'),
   };
 });
 
@@ -113,22 +117,22 @@ test('KBOX-72 KBOX-40 the Anthropic entry declares spares with the binding probe
 
 // --- setStatus: the HTTP status alone decides ---------------------------------------------------------------------------------------
 
-const OUTCOMES: readonly (readonly [number, string])[] = [
-  [200, 'done'],
-  [404, 'absent'],
-  [400, 'refused'],
-  [409, 'refused'],
-  [422, 'refused'],
-  [401, 'master_refused'],
-  [403, 'master_refused'],
-  [429, 'unreachable'],
-  [500, 'unreachable'],
-  [502, 'unreachable'],
-  [503, 'unreachable'],
-  [418, 'unreachable'],
-  [204, 'unreachable'],
-  [302, 'unreachable'],
-];
+/** Every outcome of the port with the HTTP statuses that give it; typed so that a new `SpareStatusOutcome` does not compile without a row. */
+const STATUSES_OF: Readonly<Record<SpareStatusOutcome, readonly number[]>> = {
+  done: [200],
+  absent: [404],
+  refused: [400, 409, 422],
+  master_refused: [401, 403],
+  unreachable: [429, 500, 502, 503, 418, 204, 302],
+};
+const OUTCOMES: readonly (readonly [number, SpareStatusOutcome])[] = Object.entries(STATUSES_OF).flatMap(([outcome, statuses]) =>
+  statuses.map((status): readonly [number, SpareStatusOutcome] => [status, outcome as SpareStatusOutcome]),
+);
+
+test('KBOX-72 the outcomes of the port are exactly the outcomes the audit schema of spare.state_set accepts', () => {
+  const field = AUDIT_SCHEMAS['spare.state_set'].outcome;
+  assert.deepEqual(Object.keys(STATUSES_OF).sort(), [...field.values].sort());
+});
 
 test('KBOX-72 setStatus maps each HTTP status to its outcome whatever the body says: honest JSON, a lie, garbage, empty', async () => {
   const bodies = ['{}', '{"status":"active"}', '{"type":"error","error":{"type":"not_found_error"}}', 'not json', ''];
@@ -160,6 +164,15 @@ test('KBOX-72 setStatus never throws: every transport failure and an unexpected 
     assert.equal(await sparesOf(http).setStatus(ID, 'inactive', lent(Buffer.from(bad), 'test:bad')), 'master_refused', JSON.stringify(bad));
     assert.equal(http.sent.length, 0, 'no call was made');
   }
+});
+
+test('KBOX-72 KBOX-71 a master whose use throws a plain Error (an unreadable vault) makes listAll and setStatus reject with that same error, with no request: no platform answer is invented', async () => {
+  const boom = new Error('master file unreadable');
+  const broken: Lent = { use: () => Promise.reject(boom) };
+  const http = answering(200);
+  await assert.rejects(sparesOf(http).listAll(broken), (e: unknown) => e === boom);
+  await assert.rejects(sparesOf(http).setStatus(ID, 'inactive', broken), (e: unknown) => e === boom);
+  assert.equal(http.sent.length, 0);
 });
 
 test('KBOX-72 setStatus: an id that cannot be a path segment is refused with no request, and one with a slash stays one encoded segment', async () => {
@@ -207,6 +220,17 @@ test('KBOX-72 listAll follows the pages, and a page that cannot be read after th
   const cut = await sparesOf(sequence(page([listed()], true, ID), { status: 500, body: '{}' })).listAll(master);
   assert.equal(cut.complete, false);
   assert.deepEqual(cut.keys.map((k) => k.id), [ID]);
+});
+
+test('KBOX-72 listAll: a first page that answers 200 and a later page that answers 401 is incomplete', async () => {
+  const cut = await sparesOf(sequence(page([listed()], true, ID), { status: 401, body: '{}' })).listAll(master);
+  assert.equal(cut.complete, false);
+});
+
+test('KBOX-72 listAll: a lowercase t and z in an RFC 3339 expiry give the same epoch milliseconds as the uppercase form', async () => {
+  const result = await sparesOf(sequence(page([listed({ expires_at: '2027-06-01t12:00:00.5z' }), listed({ id: 'apikey_b', expires_at: '2027-06-01T12:00:00.5Z' })], false))).listAll(master);
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.keys.map((k) => k.expiresAt), [Date.UTC(2027, 5, 1, 12, 0, 0, 500), Date.UTC(2027, 5, 1, 12, 0, 0, 500)]);
 });
 
 test('KBOX-72 listAll: every failure of the first page is an incomplete empty listing, never a throw', async () => {

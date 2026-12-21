@@ -16,6 +16,8 @@ export interface SpareControlSubject {
   platformStatus(id: string): string | undefined;
   /** Cuts or restores the platform. */
   setReachable(reachable: boolean): void;
+  /** Makes the platform understand and refuse the next status change of a key (the adapter's 400, the fake's scripted `refused`). */
+  makeRefuse(id: string): void;
 }
 
 const KEY = { id: 'apikey_spare0001', name: 'spare-one', hint: 'sk-ant-api03-ab...WXYZ', status: 'active', expiresAt: Date.UTC(2027, 5, 1, 12, 0, 0) } as const satisfies FakeSpareKey;
@@ -48,6 +50,14 @@ export function spareControlContract(name: string, make: (t: Teardown) => SpareC
     const s = await make(t);
     s.add(KEY);
     assert.equal(await s.control.setStatus('apikey_nothere01', 'inactive', s.master), 'absent');
+    assert.equal(s.platformStatus(KEY.id), 'active');
+  });
+
+  test(`KBOX-72 spare control contract (${name}): a platform that understands and refuses a status change gives refused, and the key is unchanged`, async (t) => {
+    const s = await make(t);
+    s.add(KEY);
+    s.makeRefuse(KEY.id);
+    assert.equal(await s.control.setStatus(KEY.id, 'inactive', s.master), 'refused');
     assert.equal(s.platformStatus(KEY.id), 'active');
   });
 

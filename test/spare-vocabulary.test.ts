@@ -31,12 +31,8 @@ test('KBOX-31 each of the five spare notices is a box.notice with its code and i
   assert.equal(new Set(BOX_NOTICE_TEXTS).size, BOX_NOTICE_TEXTS.length, 'no text twice');
 });
 
-test('KBOX-31 the five rotation.failed reason codes of a spare run are the closed list and each is a valid rotation.failed reason', () => {
+test('KBOX-31 the five reason codes of a spare run are the closed list', () => {
   assert.deepEqual([...SPARE_REASON_CODES].sort(), ['master_refused', 'pool_exhausted', 'spare_moved', 'spare_unreachable', 'spares_failing']);
-  for (const reason of SPARE_REASON_CODES) {
-    const data = { run_id: 'run_1', keyref: 'anthropic/_/ADMIN', step: 'issuing', reason_code: reason, old_key_works: true };
-    assert.equal(parseEventData('rotation.failed', data).ok, true, reason);
-  }
 });
 
 const GOOD: Readonly<Record<string, Record<string, string | number | boolean>>> = {

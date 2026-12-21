@@ -1,5 +1,6 @@
-// KBOX-72: the Anthropic spare control, over the admin key. Lists every key in any status and sets one key `active` or `inactive`. No member
-// throws; the outcome of a status change comes from the HTTP status alone, never from the body (every `done` is followed by a verifier check).
+// KBOX-72: the Anthropic spare control, over the admin key. Lists every key in any status and sets one key `active` or `inactive`. No member throws
+// a platform failure (a master that cannot be read rejects); the outcome of a status change comes from the HTTP status alone, never from the body
+// (every `done` is followed by a verifier check).
 import type { AdapterHttp } from '../../ports/http.ts';
 import type { ListedSpareKey, ListedSpareStatus, SpareControl, SpareListing, SpareStatusOutcome } from '../../ports/issuer.ts';
 import type { Lent } from '../../ports/types.ts';
@@ -14,7 +15,7 @@ const BINDS_WITH = ['anthropic.key-formats', 'anthropic.key-list-status-filter',
 const HOLDS_INACTIVE = [...BINDS_WITH, 'anthropic.key-reactivate', 'anthropic.key-inactive-refused', 'anthropic.key-retire-statuses'] as const;
 
 const STATUSES: readonly ListedSpareStatus[] = ['active', 'inactive', 'archived', 'expired'];
-const RFC_3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+const RFC_3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
 const statusOf = (raw: string): ListedSpareStatus | undefined => STATUSES.find((s) => s === raw);
 
@@ -22,7 +23,7 @@ const statusOf = (raw: string): ListedSpareStatus | undefined => STATUSES.find((
 function expiryOf(raw: string | null | undefined): number | null | undefined {
   if (raw === null) return null;
   if (raw === undefined || !RFC_3339.test(raw)) return undefined;
-  const at = Date.parse(raw);
+  const at = Date.parse(raw.toUpperCase());
   return Number.isNaN(at) ? undefined : at;
 }
 
@@ -35,7 +36,7 @@ function spareKeyOf(key: ListedKey): ListedSpareKey | undefined {
 
 const NOT_LISTED: SpareListing = { complete: false, keys: [] };
 
-/** The outcome of an update answered with `status`: a 200 whatever the body, and an unknown status never kills a spare. */
+/** The outcome of an update answered with `status`: a 200 whatever the body, and an unknown status says nothing certain (`unreachable`). */
 function outcomeOf(status: number): SpareStatusOutcome {
   if (status === 200) return 'done';
   if (status === 404) return 'absent';
@@ -69,7 +70,9 @@ export function createAnthropicSpares(deps: { readonly http: AdapterHttp }): Spa
         return answer === undefined ? 'master_refused' : outcomeOf(answer.status);
       } catch (error) {
         if (!(error instanceof AnthropicError)) throw error;
-        // an id that cannot be a path segment is not sent; any other failure says nothing certain about the key
+        // An id that cannot be a path segment is not sent and is `refused`: under KBOX-71 (c) that ends the spare `dead` and (b) takes the next
+        // one, and in settle step 2 it returns the spare to `held`; `unreachable` would pick the same unaddressable spare on every retry and stall
+        // the pool. Any other failure says nothing certain about the key.
         return error.code === 'bad_answer' ? 'refused' : 'unreachable';
       }
     },

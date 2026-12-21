@@ -177,8 +177,9 @@ export interface SpareListing {
 export type SpareStatusOutcome = 'done' | 'absent' | 'refused' | 'master_refused' | 'unreachable';
 
 /**
- * KBOX-72: the control of spare keys at a platform that can list its keys and switch them on and off (Anthropic). No member throws: every
- * failure is an answer of its closed type.
+ * KBOX-72: the control of spare keys at a platform that can list its keys and switch them on and off (Anthropic). No member throws a platform failure: every
+ * failure of the platform or of the call to it is an answer of its closed type. A failure to read the master itself (`Lent.use` throwing) is
+ * not a platform answer and is not mapped to one: it rejects.
  */
 export interface SpareControl {
   /** Every key the master sees, any status; any failure, an unparsable body included, is `complete: false`. */
