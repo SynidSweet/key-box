@@ -40,8 +40,11 @@ function revokedOf(entry: PlatformEntry): RevokedProof | undefined {
 const spareProbesProven = (entry: PlatformEntry, probes: readonly string[] | undefined): boolean => probes !== undefined && probes.every((probe) => !entry.unverified.includes(probe));
 /** KBOX-72 (P0): a spare may be bound only while none of the entry's `spares.bindsWith` probes is still listed as unverified. */
 const bindsSpares = (entry: PlatformEntry): boolean => spareProbesProven(entry, entry.spares?.bindsWith);
-/** KBOX-72 (P1): spares may be kept inactive only while none of the entry's `spares.holdsInactive` probes is still listed as unverified. */
-const holdsInactive = (entry: PlatformEntry): boolean => spareProbesProven(entry, entry.spares?.holdsInactive);
+/**
+ * KBOX-72 (P1): spares may be kept inactive only while none of the entry's `spares.holdsInactive` probes is still listed as unverified. An empty
+ * list proves nothing, so it never allows it.
+ */
+const holdsInactive = (entry: PlatformEntry): boolean => (entry.spares?.holdsInactive.length ?? 0) > 0 && spareProbesProven(entry, entry.spares?.holdsInactive);
 
 const kitOf = (entry: PlatformEntry): PlatformKit => ({
   ...(entry.issuer === undefined ? {} : { issuer: entry.issuer }),

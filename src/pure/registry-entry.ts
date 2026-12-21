@@ -15,7 +15,8 @@ export type EntryFailure =
   | 'location_prover_missing'
   | 'project_host_without_location'
   | 'master_items_bad'
-  | 'verify_hints_bad';
+  | 'verify_hints_bad'
+  | 'spare_probes_bad';
 
 /** One source of a shape and one of a class: an entry with an issuer takes each from the issuer, one without states them (KBOX-40). */
 export function checkShapeSource(entry: PlatformEntry): EntryFailure | undefined {
@@ -87,4 +88,13 @@ const VERIFY_HINT_NAME = /^[a-z0-9_]{1,32}$/;
 export const checkVerifyHints = (entry: PlatformEntry): 'verify_hints_bad' | undefined => {
   const hints = entry.verifyHints ?? [];
   return hints.every((h) => VERIFY_HINT_NAME.test(h)) && new Set(hints).size === hints.length ? undefined : 'verify_hints_bad';
+};
+
+/**
+ * KBOX-72 (P1): keeping spares inactive rests on binding them, so an entry's `spares.holdsInactive` names every one of its `spares.bindsWith`
+ * probes; an entry whose list lacks one (an empty list included) is refused.
+ */
+export const checkSpareProbes = (entry: PlatformEntry): 'spare_probes_bad' | undefined => {
+  const spares = entry.spares;
+  return spares === undefined || spares.bindsWith.every((probe) => spares.holdsInactive.includes(probe)) ? undefined : 'spare_probes_bad';
 };

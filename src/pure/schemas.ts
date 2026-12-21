@@ -157,12 +157,14 @@ export const SPARE_NOTICES = {
   spare_switched_on: 'spare key switched on outside the box',
   spare_bind_undone: 'spare key could not be told apart',
   spare_key_gone: 'spare key of an erased key',
+  /** KBOX-72 step 4: the reactivation of a key the box switched off by a wrong binding was never answered `done` or `absent`. */
+  spare_undo_failed: 'key switched off by mistake is still off',
 } as const;
 
 /** KBOX-31 (revision 6): the reason codes a run that takes a spare may fail with, beside the earlier ones. */
 export const SPARE_REASON_CODES = ['pool_exhausted', 'spare_unreachable', 'master_refused', 'spares_failing', 'spare_moved'] as const;
 
-export const BOX_NOTICE_TEXTS = ['credential withheld','orphan key found', 'delivery unacknowledged', 'rotation skipped', 'grant suspended', 'approval interrupted', 'key deletion waiting', SPARE_NOTICES.spare_dead, SPARE_NOTICES.spare_lost, SPARE_NOTICES.spare_switched_on, SPARE_NOTICES.spare_bind_undone, SPARE_NOTICES.spare_key_gone] as const;
+export const BOX_NOTICE_TEXTS = ['credential withheld','orphan key found', 'delivery unacknowledged', 'rotation skipped', 'grant suspended', 'approval interrupted', 'key deletion waiting', SPARE_NOTICES.spare_dead, SPARE_NOTICES.spare_lost, SPARE_NOTICES.spare_switched_on, SPARE_NOTICES.spare_bind_undone, SPARE_NOTICES.spare_key_gone, SPARE_NOTICES.spare_undo_failed] as const;
 
 export const EVENT_SCHEMAS = {
   'approval.opened': { approval_id: text(NAME), approval_kind: text(CODE), title: text(TITLE), slot: text(NAME), revision: int() },
@@ -291,7 +293,7 @@ export const AUDIT_SCHEMAS = {
   },
   /** The share writer could not refresh the share file (KBOX-33): a fixed code, nothing of the failure. The file is then served as stale. */
   'share.refresh_failed': { code: text(CODE) },
-  // spare key pool (KBOX-68 to KBOX-73): the row's ref is the keyref; `seq` is the spare's number within the key. No value, no hint, no platform key id.
+  // spare key pool (KBOX-68 to KBOX-73): the row's ref is the keyref; `seq` is the spare's number within the key. No value and no hint; no platform key id but in `spare.undo_failed`.
   /** One submit of spares settled: how many values it held and how many it refused. */
   'spares.pasted': { paste_id: text(NAME), held: int(), refused: int() },
   /** A status call at the platform for a spare, and what it came to; `outside` is true when the box undid a change made outside it. */
@@ -302,6 +304,8 @@ export const AUDIT_SCHEMAS = {
   'spare.dead': { seq: int(1), code: text(CODE) },
   'spare.bound': { seq: int(1) },
   'spare.unbound': { seq: int(1) },
+  /** KBOX-72 step 4: the key the box switched off by a wrong binding was not switched on again; the owner switches it on by this id (an id, never a value). */
+  'spare.undo_failed': { seq: int(1), platform_key_id: text(NAME) },
   'spare.proven': { seq: int(1) },
 } as const satisfies Readonly<Record<string, Schema>>;
 
