@@ -6,7 +6,7 @@ is left): this file and the code are the channels. REWRITE it (never append) whe
 ## Where things stand
 
 Release v2 is tag `v2` (`e1960a1`); main has moved on since: the journeys, the release download, `pending-watch`, `paste-guards`
-(revision 8), `google-jwks` (revision 9), the pool's first unit `spare-store`, spec revisions 6 to 9.
+(revision 8), `google-jwks` (revision 9), the pool units `spare-store` to `spare-take` (see Remaining 1), spec revisions 6 to 9.
 All spec units are built except revision 6's remaining pool units (see Remaining 1). Release v2 is the box on a Raspberry Pi 3 B+
 (1 GB, arm64, Ubuntu Server 24.04 raspi image) reached over Tailscale at `keybox.tail09a879.ts.net`: phone pages on `https://<host>:8443`,
 machine API and relay on `https://<host>` (443). The owner has not done the first boot yet; nothing has run on the real Pi.
@@ -88,7 +88,11 @@ outside the repo.
   - Spare pool (KBOX-68..74): `spare-store` (table `key_spares`, meta.db migration 4; every `key_spares` statement lives here, a
     source-scan test holds that; in-transaction writers the rotation and deletion stores call; `liveSpareRows` for the relay
     scanner), `spare-ending` (the deletion's ender for spares), `spare-paste` (KBOX-69's per-value checks, binding and store, behind
-    one in-process lock; the paste task itself stays in `paste.ts`, whose shared checks moved to `paste-checks.ts`). The `SpareControl`
+    one in-process lock; the paste task itself stays in `paste.ts`, whose shared checks moved to `paste-checks.ts`), `spare-take`
+    (KBOX-71: step 3 of a run of origin `spare` behind the orchestrator's `SpareTaker` port: claim, activate, duplicate guard, verify,
+    store through `putSpareGen`, give back on a rollback with no push; the tick's `SpareSweep` releases spares of ended runs and
+    deletes taken spares' files after the promote). `rotationSourceOf` (`rotation-ports.ts`) is the one place that decides `issuer`,
+    `paste` or `spare` for a key; `mayHoldOrphan` (`orchestrator.ts`) is the one predicate for resume and retake. The `SpareControl`
     port is in `src/ports/issuer.ts`; Anthropic's adapter is `src/platforms/anthropic/spares.ts`. `hintMatches` is in
     `src/pure/key-hint.ts`.
   - Deletion: `key-delete` (the check, executor, page facts, start-up settle), `delete-run`, `deletion-store`.
@@ -147,16 +151,22 @@ outside the repo.
    at the end of revision 6). On main: `spare-store`, `spare-control` (the `SpareControl` port and the Anthropic adapter; a failure to
    read the master propagates and is never relabelled as a platform answer), `spare-watch` (the relay scanner holds every live spare's
    value; `liveSpareRows` is in `spare-store.ts`), `spare-delete` (spares end with their key; the evidence alone decides a batch) and
-   `spare-paste` (KBOX-69, the 17th kind `add_spares`, with `retire-rev6-pins` commit B). Next: `spare-take`, `spare-inactive`,
-   `spare-upkeep` (carries the abandoned-deletion low-water test; its low-water ask opens the task through `paste.open` with a box
+   `spare-paste` (KBOX-69, the 17th kind `add_spares`, with `retire-rev6-pins` commit B) and `spare-take` (KBOX-71: a rotation of an
+   admin paste-source key with a usable spare opens a plain approval and takes the spare, no paste). Next: `spare-inactive` (build
+   brief drafted outside the repo, `briefs/spare-inactive.build.md`), `spare-upkeep` (carries the abandoned-deletion low-water test; its low-water ask opens the task through `paste.open` with a box
    requester, because `vetAction` refuses `add_spares` as a proposal), and `probe-rev6` (the owner, with the Anthropic admin key;
    inactive storage stays off until it passes). Every caller treats a `SpareControl` throw as its own step failure. Known limits:
    `listAll` is all-or-nothing; the phone page's clearing of values (`src/web/paste.js`) has no test; a value retried after a failed
-   submit that the box already holds answers "duplicate".
+   submit that the box already holds answers "duplicate"; three narrow crash windows in the take are accepted (KBOX-71's review
+   rulings: a lost `spare_dead` notice, a lost `spare.taken` audit row, the activation re-asks after a crash); the take's
+   no-leak test checks push bodies and generation files, because `rotationWorld` has no delivery route or lend handler.
    Owner question: Anthropic's "ended" is `inactive`, which is reversible; the recommendation is `archived` plus a probe before
    Anthropic's revoked evidence counts.
 2. Follow-ups: google-jwks review findings m2, m5 and m6 (`briefs/google-jwks.*` outside the repo); the Google fake admits any
-   `kbox-wif@` service account; `revoke_unconfirmed` has no verdict code; a stale happy-path test title. Low priority, for a later spec
+   `kbox-wif@` service account; `revoke_unconfirmed` has no verdict code; a stale happy-path test title; `vault-fs.ts:87` uses
+   `existsSync`, which answers false on EACCES or EIO, so a permission fault on `spares/<keyref>/` reads as "file absent" and the
+   take (and later the sweep) would mark the whole pool `dead` `lost` (with a notice): `lend` should throw `unknown_key` only on
+   ENOENT. Low priority, for a later spec
    revision: the power-generator relay asks (that repo's `docs/planning/ai-relay-spec.md`, "What the key box is asked for"). The relays
    federate for Claude, OpenAI and Gemini; the box supplies only ElevenLabs keys into Secret Manager.
 3. After the owner's first boot: read `GET /api/bootstrap-facts` once (`bench`, `bench.over`; any `update.*` item over budget is settled
@@ -249,6 +259,11 @@ outside the repo.
 
 ## Recent
 
+- `spare-take` (`ba8068a`..`ec21382`): KBOX-71, a rotation takes the next spare. Crash recovery changed for origin `spare` only
+  (`mayHoldOrphan`; reconcile's `mayGoAgain`); the review confirmed every other origin unchanged, with mutants that turned the
+  pre-existing KBOX-51/57 tests red. `b2f18dd` and `ec21382` record the review's rulings in KBOX-71 (a lost spare sends one
+  `spare_lost`; only an absent file is lost; two ports `SpareTaker` and `SpareSweep`; one `key.changed` per cleanup). One support
+  file gained an optional member (`test/support/rotation-world.ts`: `spares?: true`). Test count 2024 to 2067.
 - `spare-paste` (`8108efe`..`bf2af6b`): KBOX-69, adding spares in one paste task with several values. `6032d0e` is
   `retire-rev6-pins` commit B (S-795): the F3 table in `test/key-executors.test.ts` runs over the kinds with an approvals row, and
   `test/words.test.ts` gains the `add_spares` row. `0d361b1` records the review's rulings in KBOX-69 (a demoted key's submit is
@@ -260,8 +275,4 @@ outside the repo.
 - `spare-store` (`8731df4`..`127ad2c`): table `key_spares` (meta.db migration 4), `src/shell/spare-store.ts`, reserved platform ids
   of spares. `61e3049` is `retire-rev6-pins` commit A (S-795): the version-3 and table-list pins that migration 4 turns red, the newest
   version now pinned in `test/migrations-v4.test.ts`. Gate PASS, test count 1801 to 1923.
-- `google-jwks` (`3aad35f`..`d4a1a90`): the box uploads its own JWKS to Google (revision 9). `43d7456` is the S-795 unit
-  `retire-jwks-served` (the fetch model's tests). `d4a1a90`: the retire's later passes go through `attempt()`, with no relabelled catch.
-- `paste-guards` (`f6095cb`, `c3a2070`): revision 8's kind and duplicate checks before the verifier; store failures answer
-  `unreadable`. One pre-existing test fixture changed by ruling, a disclosed forced flip (`test/paste-platforms.test.ts`).
-- `pending-watch` (`8c9fc27`..`70c4766`): the relay scanner and the share file watch every `pending` generation (KBOX-14, KBOX-33).
+- Earlier landings (`google-jwks`, `paste-guards`, `pending-watch`, the spec revisions): see `git log` on main.
