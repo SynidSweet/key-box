@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { Retirer, Verifier } from '../src/ports/issuer.ts';
 import type { KeyShape } from '../src/ports/types.ts';
+import { VaultError } from '../src/pure/errors.ts';
 import { spareRef } from '../src/pure/spares.ts';
 import type { PlatformKit, PlatformSource, Point } from '../src/shell/rotation-ports.ts';
 import { createSpareStore } from '../src/shell/spare-store.ts';
@@ -37,14 +38,14 @@ interface Pool {
 }
 
 /** The fake platform's kit as a paste-only entry's: no issuer, its own shape and class, the test's verifier, spare control and (unless false) a retirer. */
-function pasteOnly(kit: PlatformKit, verifier: Verifier, control: FakeSpareControl, retirer: Retirer | undefined): PlatformKit {
+function pasteOnly(kit: PlatformKit, verifier: Verifier, control: FakeSpareControl | undefined, retirer: Retirer | undefined): PlatformKit {
   const { issuer, verifier: issuerVerifier, ...rest } = kit;
   void issuer;
   void issuerVerifier;
-  return { ...rest, shape: SHAPE, classify: () => 'admin', verifier, spares: control, ...(retirer === undefined ? {} : { retirer }) };
+  return { ...rest, shape: SHAPE, classify: () => 'admin', verifier, ...(control === undefined ? {} : { spares: control }), ...(retirer === undefined ? {} : { retirer }) };
 }
 
-async function pool(t: TestContext, o: { readonly retirer?: false } = {}): Promise<Pool> {
+async function pool(t: TestContext, o: { readonly retirer?: false; readonly control?: false } = {}): Promise<Pool> {
   const verifier = new TakeVerifier();
   const control = new FakeSpareControl({ bindsWith: [], holdsInactive: [] });
   const retirer = new RecordingRetirer();
@@ -55,7 +56,7 @@ async function pool(t: TestContext, o: { readonly retirer?: false } = {}): Promi
       ...real,
       platform: (id) => {
         const kit = real.platform(id);
-        return kit === undefined ? undefined : pasteOnly(kit, verifier.verifier, control, o.retirer === false ? undefined : retirer.retirer);
+        return kit === undefined ? undefined : pasteOnly(kit, verifier.verifier, o.control === false ? undefined : control, o.retirer === false ? undefined : retirer.retirer);
       },
     }),
   });
@@ -132,7 +133,11 @@ test('KBOX-71 (e) a spare the verifier rejects is dead, the next one is taken, w
   const p = await pool(t);
   const bad = addSpare(p, 1, { accepted: false });
   const good = addSpare(p, 2);
-  await takeOne(p);
+  p.w.orch.start({ keyref: KEY, origin: 'spare' });
+  await waitUntil(() => p.w.clock.pendingTimers > 0 || spareOf(p, good)?.status === 'taken', 'the take to end or to wait for a re-ask');
+  assert.equal(spareOf(p, good)?.status, 'taken', 'a spare not switched on in this step is asked once: no re-ask wait holds the take');
+  await p.w.orch.idle();
+  assert.equal(p.verifier.seen.filter((v) => v === spareValue(1)).length, 1, 'the rejected spare was asked once');
   await p.w.settle();
   assert.deepEqual([spareOf(p, bad)?.status, spareOf(p, bad)?.deadCode], ['dead', 'verifier_rejected']);
   assert.equal(spareOf(p, good)?.status, 'taken');
@@ -267,21 +272,23 @@ test('KBOX-71 a spare moved out of claimed under a running take fails the run sp
   assert.deepEqual(filesOf(p, KEY), [1]);
 });
 
-test('KBOX-71 a run that fails at issuing after spare_put leaves no file at gen_new and the spare held with its file', async (t) => {
+test('KBOX-71 a run that fails at issuing after spare_put leaves no file at gen_new and gives its still claimed spare back held with its file: catches a giveBack that drops the release', async (t) => {
   const p = await pool(t);
   const seq = addSpare(p, 1);
   p.w.checkpoints.hook = (point) => {
-    const run = p.w.store.activeRunOf(KEY);
-    if (point === 'spare_put' && run !== undefined) {
-      assert.deepEqual(filesOf(p, KEY), [1, 2], 'the value was put at gen_new before the transaction');
-      p.spares.transition(KEY, seq, { status: 'claimed', runId: run.runId }, { status: 'held' });
-    }
+    if (point !== 'spare_put') return Promise.resolve();
+    assert.deepEqual(filesOf(p, KEY), [1, 2], 'the value was put at gen_new before the transaction');
+    assert.equal(spareOf(p, seq)?.status, 'claimed', 'the hook leaves the spare claimed: only the give-back can release it');
+    // The store refuses the generation row (a disk fault at the transaction): the step fails with the spare still claimed.
+    p.w.parts.db.exec("CREATE TRIGGER no_gen BEFORE INSERT ON rotation_gens BEGIN SELECT RAISE(ABORT, 'disk full'); END");
     return Promise.resolve();
   };
   await takeOne(p);
+  await p.w.settle();
   assert.deepEqual([runOf(p)[0]?.state, runOf(p)[0]?.failedStep], ['failed', 'issuing']);
+  assert.equal(p.w.store.gen(KEY, 2), undefined);
   assert.deepEqual(filesOf(p, KEY), [1]);
-  assert.equal(spareOf(p, seq)?.status, 'held');
+  assert.deepEqual([spareOf(p, seq)?.status, spareOf(p, seq)?.runId], ['held', null]);
   assert.deepEqual(filesOf(p, spareRef(KEY)), [seq]);
 });
 
@@ -295,6 +302,7 @@ test('KBOX-71 a crash at each take point: a new core resume then reconcile finis
     p.w.checkpoints.arm(at);
     const runId = await takeOne(p);
     assert.ok(p.w.checkpoints.seen.includes(at), `${at} was reached`);
+    const failedAtCrash = audited(p.w, 'rotation.drive_failed').length;
     p.w.build();
     await p.w.orch.resume();
     await assert.doesNotReject(p.w.reconciler.run(), at);
@@ -306,7 +314,7 @@ test('KBOX-71 a crash at each take point: a new core resume then reconcile finis
     assert.deepEqual(filesOf(p, KEY), [1, 2], `${at}: one file at gen_new`);
     assert.equal(await valueOf(p, 2), spareValue(1), at);
     assert.equal(audited(p.w, 'rotation.restarted').length, 0, at);
-    assert.equal(audited(p.w, 'rotation.drive_failed').filter((e) => e.detail['code'] === 'reconcile_failed' || e.detail['code'] === 'list_failed').length, 0, at);
+    assert.equal(audited(p.w, 'rotation.drive_failed').length, failedAtCrash, `${at}: no drive_failed, whatever its code, after the crash`);
     assert.equal(p.w.store.key(KEY)?.status, 'works', at);
   }
 });
@@ -430,6 +438,11 @@ test('KBOX-71 a second held spare value is in no push body during a pool rotatio
   assert.ok(bodies.includes(spareValue(1)));
   assert.equal(bodies.includes(spareValue(2)), false);
   for (const gen of p.w.store.gens(KEY)) assert.notEqual(await valueOf(p, gen.gen), spareValue(2));
+  // The delivery route reads a delivery's generation file and the lend answer is the key's current generation file: neither reads a spare file.
+  assert.deepEqual(p.w.store.deliveries().filter((d) => d.keyref === KEY), [], 'no delivery names the admin key');
+  const current = p.w.store.key(KEY)?.genCurrent;
+  assert.ok(current !== undefined);
+  assert.equal(await valueOf(p, current), spareValue(1), 'the lend answer is the taken spare, never the second one');
 });
 
 // --- the box's wiring: tick, executor, routes, paste ------------------------------------------------------------------------------
@@ -650,9 +663,12 @@ test('KBOX-71 the sweep: the taken spare file stays until promote and is then de
   w.rotation.tick();
   assert.deepEqual(w.parts.vault.generations(spareRef(PKEY)), []);
   assert.equal(w.rotation.store.key(PKEY)?.expiresAt, expiresAt);
-  assert.ok(w.parts.events.after(before).some((e) => e.kind === 'key.changed'));
+  const changedFor = (since: number): number => w.parts.events.after(since).filter((e) => e.kind === 'key.changed' && e.data['keyref'] === PKEY).length;
+  assert.equal(changedFor(before), 1, 'the promote sweep wrote exactly one key.changed for the key');
+  const second = w.parts.events.head();
   w.rotation.tick();
   assert.equal(w.rotation.store.key(PKEY)?.expiresAt, expiresAt, 'a second sweep repeats nothing');
+  assert.equal(changedFor(second), 0, 'a second sweep writes no key.changed');
 });
 
 test('KBOX-71 release: a spare left claimed by an ended run goes back to held, or becomes taken when gen_new has a row, never held', async (t) => {
@@ -676,3 +692,135 @@ test('KBOX-71 release: a spare left claimed by an ended run goes back to held, o
   assert.deepEqual([spares.get(PKEY, seq)?.status, spares.get(PKEY, seq)?.takenGen], ['taken', 2]);
 });
 
+
+// --- review rulings (2026-12-22): lost, other lend failures, cannot_compare, no control, a missed return ---------------------------------
+
+test('KBOX-71 ruling 2 a held spare whose file is gone is dead lost: one spare_lost notice per run, and a lost death is not one of the two: catches a silent kill and a counted lost', async (t) => {
+  const p = await pool(t);
+  const gone = [addSpare(p, 1), addSpare(p, 2)];
+  const rejected = addSpare(p, 3, { accepted: false });
+  const good = addSpare(p, 4);
+  for (const seq of gone) p.w.parts.vault.retire(spareRef(KEY), seq);
+  await takeOne(p);
+  await p.w.settle();
+  assert.deepEqual(gone.map((s) => [spareOf(p, s)?.status, spareOf(p, s)?.deadCode]), [['dead', 'lost'], ['dead', 'lost']]);
+  assert.equal(notices(p.w, 'spare_lost'), 1, 'two lost spares in one run, one notice');
+  assert.deepEqual([spareOf(p, rejected)?.status, spareOf(p, rejected)?.deadCode], ['dead', 'verifier_rejected']);
+  assert.equal(spareOf(p, good)?.status, 'taken', 'two lost and one rejected: the lost are not among the two deaths');
+  assert.equal(notices(p.w, 'spare_dead'), 1, 'the lost ones sent no spare_dead');
+  assert.equal(notices(p.w, 'spare_lost'), 1);
+});
+
+test('KBOX-71 ruling 2 a lend that fails for any reason but an absent file fails the run and the spare stays held, never lost: catches an absent test that is a catch-all', async (t) => {
+  const p = await pool(t);
+  const seq = addSpare(p, 1);
+  const vault = p.w.parts.vault;
+  const lend = vault.lend.bind(vault);
+  vault.lend = (ref, gen) => {
+    if (ref === spareRef(KEY)) throw new VaultError('read_failed', 'EIO');
+    return lend(ref, gen);
+  };
+  await takeOne(p);
+  await p.w.settle();
+  assert.deepEqual([runOf(p)[0]?.state, runOf(p)[0]?.failedStep], ['failed', 'issuing']);
+  assert.deepEqual([spareOf(p, seq)?.status, spareOf(p, seq)?.deadCode, spareOf(p, seq)?.runId], ['held', null, null]);
+  assert.equal(notices(p.w, 'spare_lost'), 0);
+});
+
+test('KBOX-71 ruling 3 (d) an unreadable current generation fails the run cannot_compare and the spare is held: fail closed', async (t) => {
+  const p = await pool(t);
+  const seq = addSpare(p, 1);
+  p.w.parts.vault.retire(KEY, 1);
+  await takeOne(p);
+  assert.deepEqual([runOf(p)[0]?.state, runOf(p)[0]?.reasonCode], ['failed', 'cannot_compare']);
+  assert.deepEqual([spareOf(p, seq)?.status, spareOf(p, seq)?.runId], ['held', null]);
+});
+
+test('KBOX-71 ruling 3 (d) an unreadable grace generation fails the run cannot_compare and the spare is held: fail closed', async (t) => {
+  const p = await pool(t);
+  const seq = addSpare(p, 1);
+  p.w.store.putGen({ keyref: KEY, gen: 2, status: 'grace', platformKeyId: null, location: { region: 'eu' } });
+  await takeOne(p);
+  assert.deepEqual([runOf(p)[0]?.state, runOf(p)[0]?.reasonCode], ['failed', 'cannot_compare']);
+  assert.deepEqual([spareOf(p, seq)?.status, spareOf(p, seq)?.runId], ['held', null]);
+});
+
+test('KBOX-71 ruling 1 a bound spare on an entry with no spare control fails the run spare_unreachable, makes no call and the spare stays held', async (t) => {
+  const p = await pool(t, { control: false });
+  const seq = addInactive(p, 1);
+  await takeOne(p);
+  assert.deepEqual([runOf(p)[0]?.state, runOf(p)[0]?.reasonCode], ['failed', 'spare_unreachable']);
+  assert.deepEqual([spareOf(p, seq)?.status, spareOf(p, seq)?.platformState], ['held', 'inactive']);
+  assert.deepEqual(p.control.calls, []);
+});
+
+test('KBOX-71 (a) a resumed take whose release changes no row fails the run spare_moved, never goes on: catches an (a) that drops its compare-and-set', async (t) => {
+  const p = await pool(t);
+  const seq = addSpare(p, 1);
+  p.w.checkpoints.arm('spare_claimed');
+  await takeOne(p);
+  const run = runOf(p)[0];
+  assert.ok(run !== undefined);
+  // The generation row is there while the spare is still claimed (the state the take's one transaction rules out); a trigger makes the write a miss.
+  p.w.store.putGen({ keyref: KEY, gen: run.genNew, status: 'pending', platformKeyId: null, location: { region: 'eu' } });
+  p.w.parts.db.exec("CREATE TRIGGER no_take BEFORE UPDATE ON key_spares WHEN NEW.status = 'taken' BEGIN SELECT RAISE(IGNORE); END");
+  p.w.build();
+  await p.w.orch.resume();
+  await p.w.orch.idle();
+  assert.equal(runOf(p)[0]?.reasonCode, 'spare_moved');
+  assert.notEqual(spareOf(p, seq)?.status, 'taken');
+});
+
+test('KBOX-71 a returnSpareIn that misses (the spare is not taken with this generation) writes nothing: the generation stays, no key.changed', async (t) => {
+  const p = await pool(t);
+  const seq = addSpare(p, 1);
+  p.w.store.putGen({ keyref: KEY, gen: 2, status: 'grace', platformKeyId: null, location: { region: 'eu' } });
+  const head = p.w.parts.events.head();
+  assert.throws(() => p.w.store.failSpareGen(KEY, 2, seq), (e: unknown) => JSON.stringify(e).includes('spare_moved'));
+  assert.equal(p.w.store.gen(KEY, 2)?.status, 'grace', 'the generation stays as it was');
+  assert.equal(spareOf(p, seq)?.status, 'held');
+  assert.deepEqual(p.w.parts.events.after(head), [], 'nothing was written');
+});
+
+// --- review rulings in the box's wiring ---------------------------------------------------------------------------------------------
+
+test('KBOX-71 the executor answers failed pool_empty for a spare key whose last usable spare went between the proposal and the start', async (t) => {
+  let asked = 0;
+  let spare: number | undefined;
+  const box: { w?: RoutesWorld } = {};
+  const w = await poolRoutes(t, (real) => ({
+    ...real,
+    platform: (id) => {
+      // The executor reads the key's source once (the platform asked first), then `start` places the key (second): the spare goes there.
+      if (id === PASTE_PLATFORM && spare !== undefined) {
+        asked += 1;
+        if (asked === 2) box.w?.rotation.spares.transition(PKEY, spare, { status: 'held' }, { status: 'dead', code: 'expired' });
+      }
+      return real.platform(id);
+    },
+  }));
+  box.w = w;
+  spare = addPoolSpare(w, 1);
+  assert.deepEqual(await execute(w), { result: 'failed', reason: 'pool_empty' });
+  assert.equal(w.rotation.store.activeRunOf(PKEY), undefined);
+});
+
+test('KBOX-71 KBOX-52 negative control: a key whose only requests are approvals (no spares anywhere) waits 7 days after a refusal and then asks again, as before', async (t) => {
+  const w = await routesWorld(t);
+  const FKEY = 'fake/shop/ADMIN_KEY';
+  w.parts.meta.putKey({ keyref: FKEY, platform: 'fake', name: 'ADMIN_KEY', projects: ['shop'], class: 'admin', status: 'works', gen_current: 1, schedule: { rotate_every_days: 90, grace_hours: 1, next_due_at: null, expires_at: null }, coverage: null, last_use_at: null });
+  w.rotation.store.putKeyInfo(FKEY, { scopeItems: ['admin'], location: {}, rotatedAt: w.clock.now() - 200 * DAY, markAdmin: true });
+  w.parts.vault.put(FKEY, 1, Buffer.from(`fk-${'c'.repeat(32)}`));
+  w.rotation.store.putGen({ keyref: FKEY, gen: 1, status: 'current', platformKeyId: null, location: {} });
+  w.rotation.tick();
+  assert.equal(approvalsOf(w), 1);
+  assert.equal(w.rotation.spares.list(FKEY).length, 0);
+  await decideOne(w, 'deny');
+  const refusedAt = w.clock.now();
+  w.clock.advance(refusedAt + 7 * DAY - 1 - w.clock.now());
+  w.rotation.tick();
+  assert.equal(approvalsOf(w), 1, 'still waiting just before 7 days');
+  w.clock.advance(2);
+  w.rotation.tick();
+  assert.equal(approvalsOf(w), 2, 'asked again after 7 days');
+});
