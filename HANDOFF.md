@@ -5,8 +5,9 @@ is left): this file and the code are the channels. REWRITE it (never append) whe
 
 ## Where things stand
 
-Release v2 is tag `v2` (`e1960a1`); main has moved on since: the journeys, the release download, `pending-watch`, spec revisions 6 to 9.
-All spec units are built except `google-jwks` (revision 9), revision 8's `paste-guards`, and revision 6's pool units (see Remaining). Release v2 is the box on a Raspberry Pi 3 B+
+Release v2 is tag `v2` (`e1960a1`); main has moved on since: the journeys, the release download, `pending-watch`, `paste-guards`
+(revision 8), `google-jwks` (revision 9), the pool's first unit `spare-store`, spec revisions 6 to 9.
+All spec units are built except revision 6's remaining pool units (see Remaining 1). Release v2 is the box on a Raspberry Pi 3 B+
 (1 GB, arm64, Ubuntu Server 24.04 raspi image) reached over Tailscale at `keybox.tail09a879.ts.net`: phone pages on `https://<host>:8443`,
 machine API and relay on `https://<host>` (443). The owner has not done the first boot yet; nothing has run on the real Pi.
 
@@ -20,8 +21,10 @@ file and, when `KB_DOMAIN` is set, the phone app, approvals, the real `TrustPort
 deliveries, the hourly tick, the daily reconcile). `KB_DOMAIN` now holds the full Tailscale host; `trust.json` keeps its field `domain`.
 
 The registry (`createRegistry`, `src/platforms/registry.ts`) holds `anthropic`, `elevenlabs`, `google`, `openai`, `stripe`, `supabase`,
-`vercel`. Google is the identity half (KBOX-55 box-made signing key) and the API-key adapter (KBOX-59); its JWKS publish and the
-Google identity as a whole stay off until `google-jwks`.
+`vercel`. Google is the identity half (KBOX-55 box-made signing key) and the API-key adapter (KBOX-59); since `google-jwks` the box uploads
+its own JWKS to the Workload Identity Federation provider through `iam.googleapis.com` (`src/platforms/google/jwks-publish.ts`:
+published while a key is issuing, withdrawn while it is revoking). The real provider PATCH and its scope are UNVERIFIED until a real
+Google project exists.
 
 Executors wired in `startCore` (the `executors` map): `install_update`; `rotate_key`, `add_key` and `delete_key` (all three via
 rotation, `viaRotation`); `set_schedule` and `demote` (KBOX-60, `src/shell/key-executors.ts`); `set_allow_rules` (KBOX-61); the Vercel
@@ -65,7 +68,8 @@ outside the repo.
   - Relay: `target-parse` (`relayAddressOf`), `rule-match`, `profile`, `registry-entry`, `platform-shape`, `destination-kind`,
     `proposal-vet` (`vetAction(registry)`; `vetWired` refuses a kind with no wired executor), `scanner`, `forms`, `lend-protocol`,
     `relay-errors`, `egress-policy`, `location` (KBOX-57), `project-host`.
-  - Rotation: `rotation-machine`, `scheduler`, `class` (class never lowered, KBOX-16). Share: `coverage`, `share-build` (format v4).
+  - Rotation: `rotation-machine`, `scheduler`, `class` (class never lowered, KBOX-16), `spares` (the pool's statuses and ids,
+    KBOX-68). Share: `coverage`, `share-build` (format v4).
 - `src/shell/` (adapters and wiring), by concern:
   - Kernel: `core.ts` (`openCore`: meta.db, audit, events, vault, control routes; writes `box_info.oidc_issuer` when a domain is set),
     `db` (`synchronous=FULL`), `meta`, `meta-schema`, `migrations` (additive only, KBOX-56), `audit`, `events`, `vault-fs`, `http`,
@@ -79,7 +83,10 @@ outside the repo.
     outbound gate; hosts from the registry and `deploy/egress-hosts.json`), `adapter-http`.
   - Rotation: `rotation.ts` (`openRotation`: the one wiring), `orchestrator`, `reconcile`, `revoke-confirm`, `proof-watch` (KBOX-51 step
     10: the one exit from `grace`), `rotation-store`, `rotation-ports`, `platform-source` (registry to kits; master chosen by KBOX-57),
-    `key-routes` (`/api/keys`, `/api/rotations`), `deliveries`, `paste`, `new-key`.
+    `key-routes` (`/api/keys`, `/api/rotations`), `deliveries`, `paste`, `new-key`, `held-values` (revision 8's paste guards: a
+    paste of a value the box already holds, or of the wrong kind, is refused before the verifier).
+  - Spare pool (KBOX-68..74): `spare-store` (table `key_spares`, meta.db migration 4; every `key_spares` statement lives here, a
+    source-scan test holds that; in-transaction writers the rotation and deletion stores call).
   - Deletion: `key-delete` (the check, executor, page facts, start-up settle), `delete-run`, `deletion-store`.
   - Executors and identity: `key-executors`, `vercel-routes` (`POST /api/vercel/{projects,domains,settings}`), `box-keys`,
     `identity-routes`, `grant-checks`. Share: `share-source`, `share-writer` (`GET /api/share`, `share.version`).
@@ -93,8 +100,8 @@ outside the repo.
   - `anthropic`, `stripe`: paste-only (no issuer; the entry states its own `shape` and `classify`).
   - `elevenlabs`, `openai`: issuer, lister, verifier, relay profile. `supabase`: project-host relay profile, personal access token (KBOX-58).
   - `vercel`: env destination, redeployer, `operations.ts` and `team-settings.ts` (KBOX-26).
-  - `google`: identity half (`oidc`, `minter`, `grant-check`, `signing-key`) and the API-key adapter (`issuer`, `lister`, `verifier`,
-    `secret-destination`, `relay`).
+  - `google`: identity half (`oidc`, `minter`, `grant-check`, `signing-key`, `jwks-publish`) and the API-key adapter (`issuer`,
+    `lister`, `verifier`, `secret-destination`, `relay`).
   Each entry states `hosts` (exact DNS names its own calls reach; the egress gate refuses any other host for caller `adapter`).
   The registry check refuses an issuer-less entry with both or neither of `shape` and `classify`; a paste-only key is never `ordinary`.
 - Adapter HTTP: `AdapterHttp.request({method, url (absolute https), headers?, body?, timeoutMs?})` returns `{status, headers, body}`.
@@ -132,22 +139,31 @@ outside the repo.
 
 ## Remaining
 
-1. Spec revision 8's `paste-guards`, before any real key goes on the box (KBOX-12, KBOX-40: a paste is refused `wrong_kind` or
-   `duplicate` before the verifier, through the new `src/shell/held-values.ts`). Without it, pasting a key's current value ends the key
-   every destination uses, and an Anthropic admin key passes as an app key. Built and reviewed on local branch `unit/paste-guards`, not on
-   main yet. Revision 6's pool units (KBOX-68..74) come next: the owner accepted all seven of revision 6's decisions on 2026-12-20 (the
-   "Owner decisions" paragraph at the end of revision 6). `spare-store` with `retire-rev6-pins` commit A is being built on local branch
-   `int/spare-store`; the order of the rest is revision 6's units table.
-2. `google-jwks` (revision 9: KBOX-13, KBOX-17, KBOX-41, KBOX-47, KBOX-55, KBOX-59) with its S-795 retirement unit
-   `retire-jwks-served`; Google stays off until both reach main. Built and reviewed on local branch `int/google-jwks`, not on main yet.
-   The real provider PATCH and its `auth/iam` scope are UNVERIFIED (`google.provider-patch`, `google.iam-scope`) until a real Google
-   project exists. The local branch `unit/google-a` is an earlier attempt at the identity half, superseded by `google-a` on main
-   (`5ccedfe`); do not build on it.
+1. Revision 6's pool units (KBOX-68..74; the owner accepted all seven of its decisions on 2026-12-20, the "Owner decisions" paragraph
+   at the end of revision 6). `spare-store` is on main. Built and reviewed on local branches, not on main, each with uncommitted fixes
+   whose proof runs are queued: `unit/spare-control` (the `SpareControl` port and the Anthropic adapter; `b544d13` clarifies that a
+   failure to read the master propagates and is never relabelled as a platform answer), `unit/spare-watch` (the relay scanner watches
+   live spares; the fix moves `liveSpareRows` into `spare-store.ts`), `unit/spare-delete` (spares end with their key; `0aa7a14`: the
+   evidence alone decides a batch, and the page line is singular for one spare). They land stacked in that order, spare-delete rebased
+   onto the other two. Not started: `spare-paste` (worker-complex, with `retire-rev6-pins` commit B; it maps `spare_id_live`, skips
+   segment-refused ids, and re-checks `key_deleting` with no await before its insert), `spare-take`, `spare-inactive`, `spare-upkeep`
+   (carries the abandoned-deletion low-water test), and `probe-rev6` (the owner, with the Anthropic admin key; inactive storage stays off
+   until it passes). Every caller treats a `SpareControl` throw as its own step failure. Known limit: `listAll` is all-or-nothing.
+   Owner question: Anthropic's "ended" is `inactive`, which is reversible; the recommendation is `archived` plus a probe before
+   Anthropic's revoked evidence counts.
+2. Follow-ups: google-jwks review findings m2, m5 and m6 (`briefs/google-jwks.*` outside the repo); the Google fake admits any
+   `kbox-wif@` service account; `revoke_unconfirmed` has no verdict code; a stale happy-path test title. Low priority, for a later spec
+   revision: the power-generator relay asks (that repo's `docs/planning/ai-relay-spec.md`, "What the key box is asked for"). The relays
+   federate for Claude, OpenAI and Gemini; the box supplies only ElevenLabs keys into Secret Manager.
 3. After the owner's first boot: read `GET /api/bootstrap-facts` once (`bench`, `bench.over`; any `update.*` item over budget is settled
    before any key is pasted), and confirm what only the real Pi shows: the Tailscale certificate through Caddy's `get_certificate
    tailscale`, chrony NTS time from a cold clock and chrony held until then, the radios soft-blocked through `/sys/class/rfkill`,
    config.txt's `[all]` lines, apt over `https://ports.ubuntu.com`, the setup QR on tty1. Then mission control sets `MC_KEYBOX_ORIGIN` and
    each machine is enrolled with the owner's phone approval. No agent ever gets a login, root or console on the box.
+   Owner condition (2026-12-21): the Pi is not installed until updates reach it end to end, because a box holding keys is never connected
+   anywhere else. The box half is built (KBOX-6); the sender, mission control's `mctl keybox update <commit>` (its `AKEY-14`, unit
+   `akeycalls`, after the box client `akeyclient`), is not. Then: install with no keys, push one real update and one broken update that
+   rolls back, each approved on the phone; keys only after both work.
 4. Checked against the code (on `e1960a1` unless a line says otherwise):
    - `delete_key` executor: built (KBOX-62; `src/main-core.ts:232` wires it, `src/shell/rotation.ts:124` is the executor). Not open.
    - Journeys J1, J4 and the two-process J3: built 2026-12-19 (`test/journeys/admin-rotation`, `update-install`,
@@ -203,7 +219,7 @@ outside the repo.
 - Planted mutants (scratch copies, one `runq` run) stand in for missed red steps.
 - Tests that pin a rule a correct change must break are retired only in their own unit and commit, naming the reason and the behaviour
   pinned, reviewed by the stronger reviewer (owner law S-795): see `retire-oracle-hosts` C1/C2 and `radio-off` C3 in `git log`.
-  Builders never edit pre-existing tests; the next one is `retire-jwks-served`.
+  Builders never edit pre-existing tests; the next one is `retire-rev6-pins` commit B, with `spare-paste`.
 
 ## Gotchas
 
@@ -229,15 +245,11 @@ outside the repo.
 
 ## Recent
 
-- `pending-watch` (`8c9fc27`..`70c4766`): the relay scanner (`liveGenerations`, `src/shell/lend-core.ts`) and the share file
-  (`src/shell/share-source.ts`) watch every `pending` generation, and a pending `putGen` writes one `key.changed` (KBOX-14, KBOX-33).
-  One pre-existing test changed by the orchestrator's ruling, a disclosed forced flip: `test/box-key.test.ts`'s share test also lists
-  another key's pending generation. Spec revision 9 (`f9c7ce8`): the box key's JWKS upload to Google (see Remaining 2).
-- `update-download` (`68bb9b7`..`d0639e9`): core downloads each new pinned binary at bundle intake (see Remaining 4); spec revision 7
-  (the release asset host). Two pre-existing tests changed by the orchestrator's ruling: the KBOX-47 exact host set gains
-  `release-assets.githubusercontent.com`, and `test/update.test.ts`'s world gets a stand-in fetcher with its assertions unchanged.
-- Spec revisions 6 (`ecb169e`, the spare key pool) and 8 (`d351569`, paste guards); the Anthropic Workload Identity Federation probe
-  (`d168a74`, `docs/probes/anthropic-wif.md`): a Vercel function exchanges its OIDC token for Anthropic access with no Anthropic key.
-- `journeys` (`7ee2c43`, `3dc32bb`): J1 admin rotation, J4 update install and rollback, J3 as two processes on unix sockets.
-- `release-v2` (`c6b643e`..`e1960a1`): the user-data renderer, `scripts/release-hash.sh` and the hermetic VM acceptance harness; tag `v2`
-  at `e1960a1`, H and floor above.
+- `spare-store` (`8731df4`..`127ad2c`): table `key_spares` (meta.db migration 4), `src/shell/spare-store.ts`, reserved platform ids
+  of spares. `61e3049` is `retire-rev6-pins` commit A (S-795): the version-3 and table-list pins that migration 4 turns red, the newest
+  version now pinned in `test/migrations-v4.test.ts`. Gate PASS, test count 1801 to 1923.
+- `google-jwks` (`3aad35f`..`d4a1a90`): the box uploads its own JWKS to Google (revision 9). `43d7456` is the S-795 unit
+  `retire-jwks-served` (the fetch model's tests). `d4a1a90`: the retire's later passes go through `attempt()`, with no relabelled catch.
+- `paste-guards` (`f6095cb`, `c3a2070`): revision 8's kind and duplicate checks before the verifier; store failures answer
+  `unreadable`. One pre-existing test fixture changed by ruling, a disclosed forced flip (`test/paste-platforms.test.ts`).
+- `pending-watch` (`8c9fc27`..`70c4766`): the relay scanner and the share file watch every `pending` generation (KBOX-14, KBOX-33).
