@@ -9,9 +9,6 @@ import { call, failureOf, segment } from './call.ts';
 import { AnthropicError } from './errors.ts';
 import { DEFAULT_PAGE_SIZE, readKeys } from './keys.ts';
 
-// The one hint function, shared with the spare paste's binding (KBOX-69 step 6); exported here as the adapter always did.
-export { hintMatches };
-
 /**
  * The entry's retirer: sets the live key matching `old` to `inactive` with the admin key (the master). 'absent' when no live key matches or the
  * update is answered 404. The platform's keys live in one organisation, so the key's location is not read.

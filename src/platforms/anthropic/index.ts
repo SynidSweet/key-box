@@ -10,7 +10,7 @@ import { ANTHROPIC_SHAPE, anthropicValueIsMaster, classifyAnthropic } from './sh
 import { createAnthropicVerifier } from './verifier.ts';
 
 export { createAnthropicLister } from './lister.ts';
-export { createAnthropicRetirer, hintMatches } from './retire.ts';
+export { createAnthropicRetirer } from './retire.ts';
 export { createAnthropicSpares } from './spares.ts';
 export { AnthropicError } from './errors.ts';
 export { ANTHROPIC_SHAPE } from './shape.ts';

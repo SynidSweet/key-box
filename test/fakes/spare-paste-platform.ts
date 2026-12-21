@@ -11,6 +11,8 @@ const textOf = (key: Lent): Promise<string> => key.use((bytes) => Promise.resolv
 export class HeldVerifier {
   readonly accepted = new Set<string>();
   readonly unreachable = new Set<string>();
+  /** After this many calls the verifier no longer applies to any key (the registry lost it mid-submit); undefined: it always applies. */
+  withdrawAfter: number | undefined = undefined;
   /** Every value it was asked about, in order. */
   readonly seen: string[] = [];
   #gate: Promise<void> | undefined;
@@ -30,6 +32,7 @@ export class HeldVerifier {
   }
 
   readonly verifier: Verifier = {
+    appliesTo: () => this.withdrawAfter === undefined || this.seen.length < this.withdrawAfter,
     verify: async (key) => {
       const text = await textOf(key);
       this.seen.push(text);

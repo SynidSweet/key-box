@@ -55,3 +55,7 @@ test('KBOX-8 KBOX-69 after a submit the page says how many spare keys the task h
   assert.deepEqual(page('anthropic/shop/APP_KEY', 3).lines, [make('anthropic'), ANTHROPIC_LINE, 'Held 3 spare keys. Paste more, or tap Finished.', BY_TOKEN]);
   assert.deepEqual(page('anthropic/shop/APP_KEY', 0).lines, [make('anthropic'), ANTHROPIC_LINE, BY_TOKEN]);
 });
+
+test('KBOX-8 KBOX-69 after a submit that left the task holding exactly one spare key the page says "Held 1 spare key." in the singular', () => {
+  assert.deepEqual(page('anthropic/shop/APP_KEY', 1).lines, [make('anthropic'), ANTHROPIC_LINE, 'Held 1 spare key. Paste more, or tap Finished.', BY_TOKEN]);
+});

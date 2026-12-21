@@ -94,7 +94,7 @@ function spareLines(keyref: string, held: number | undefined): string[] {
   return [
     `Make each spare at ${platform} the way you made this key, then paste them here. The box keeps them and uses one each time this key is replaced.`,
     ...(guidance === undefined ? [] : [guidance]),
-    ...(held === undefined || held === 0 ? [] : [`Held ${held} spare keys. Paste more, or tap Finished.`]),
+    ...(held === undefined || held === 0 ? [] : [`Held ${held} spare ${held === 1 ? 'key' : 'keys'}. Paste more, or tap Finished.`]),
   ];
 }
 

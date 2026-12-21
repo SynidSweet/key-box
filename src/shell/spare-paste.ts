@@ -1,4 +1,4 @@
-// KBOX-69: adding spares, the checks of one paste task with several values. Which key may have a pool (`POST /api/spares`), the two refusals
+// KBOX-69: adding spares, the checks of one paste task with several values. Which key may have a pool (`POST /api/spares`), the refusals
 // of a whole submit, and each value's own checks in order: the floor and the key's strict shape, kind, duplicate, pool full, the verifier,
 // binding (KBOX-72: Anthropic, once its probes are proven) and the store. A value is held or refused alone, by a names-only code; it is never
 // echoed. The task itself (its proof, its settling, its records) is the paste flow's (`paste.ts`).
@@ -51,7 +51,7 @@ export interface SparePasteDeps {
 export interface SparePaste {
   /** `POST /api/spares`, in its order: `not_found`; then `rejected` `no_pool`, `pool_class`, `no_verifier`, `key_deleting` or `pool_full`. */
   openRefusal(keyref: string): ApiError | undefined;
-  /** A submit, after its proof and before any value: the key is gone (`not_found`) or being deleted (`rejected` `key_deleting`). */
+  /** A submit, after its proof and before any value: the key is gone (`not_found`), being deleted (`rejected` `key_deleting`) or no longer `admin` (`rejected` `pool_class`). */
   submitRefusal(keyref: string): ApiError | undefined;
   /**
    * One value of a submit through every check, then held or refused. `earlier` are the submit's values before it. Throws only for its own
@@ -178,8 +178,11 @@ export function createSparePaste(deps: SparePasteDeps): SparePaste {
     },
 
     submitRefusal(keyref) {
-      if (store.key(keyref) === undefined) return new ApiError('not_found');
+      const head = store.key(keyref);
+      if (head === undefined) return new ApiError('not_found');
       if (deps.deleting(keyref)) return new ApiError('rejected', 'key_deleting');
+      // A key demoted since the task opened has no pool: its spares would never be taken.
+      if (head.class !== 'admin') return new ApiError('rejected', 'pool_class');
       return undefined;
     },
 

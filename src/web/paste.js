@@ -51,11 +51,17 @@ function chosenHint() {
 /** The id of the task this page is for: the fragment of its address. */
 const pasteId = () => browser().location.hash.slice(1);
 
-/** @returns {Promise<Task>} */
+/**
+ * The task as the box shows it. A 404 means it is no longer pending (finished, settled by a full pool, expired): no field may keep a value then.
+ * @returns {Promise<Task>}
+ */
 async function load() {
-  const task = await call(`/p/${pasteId()}`);
-  if (!isTask(task)) throw new Error('the box sent a task this page does not understand');
-  return task;
+  const reply = await fetch(`/p/${pasteId()}`, { credentials: 'same-origin' });
+  const json = /** @type {{ error?: { message?: unknown } } | null} */ (await reply.json());
+  if (reply.status === 404) clearFields();
+  if (!reply.ok) throw new Error(typeof json?.error?.message === 'string' ? json.error.message : `The box answered ${reply.status}.`);
+  if (!isTask(json)) throw new Error('the box sent a task this page does not understand');
+  return json;
 }
 
 /** @param {Task} task */
@@ -121,6 +127,14 @@ function showSpares(task) {
   addField();
 }
 
+/** Empties every spare field and its reason: the task can take no more, so nothing on the page may still hold a key. */
+function clearFields() {
+  for (const field of fields) {
+    field.input.value = '';
+    field.reason.textContent = '';
+  }
+}
+
 /** One more masked field (autocomplete off), up to the task's limit. */
 function addField() {
   if (fields.length >= fieldsMax) return;
@@ -184,6 +198,7 @@ byId('send-spares').addEventListener('click', () => {
 byId('finish').addEventListener('click', () => {
   withProof(async (task, proof) => {
     await call(`/p/${task.paste_id}`, { finished: true, proof });
+    clearFields();
     notifier.say('Finished. The box keeps the spare keys.');
   });
 });

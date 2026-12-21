@@ -135,6 +135,8 @@ export interface Paste {
 
 const rejected = (code: string): ApiError => new ApiError('rejected', code);
 const b64u = (b: Uint8Array): string => Buffer.from(b).toString('base64url');
+/** The names-only code an error carries: its detail's code, else its own. */
+const namesOf = (error: ApiError): string => (error.detail !== undefined && 'code' in error.detail ? error.detail.code : error.code);
 
 export function createPaste(deps: PasteDeps): Paste {
   const { db } = deps;
@@ -162,7 +164,9 @@ export function createPaste(deps: PasteDeps): Paste {
     if (r === undefined) throw new ApiError('not_found');
     return r;
   };
-  const settle = (id: string, status: 'done' | 'failed'): void => void inTransaction(db, () => db.prepare('UPDATE paste_tasks SET status = ? WHERE paste_id = ?').run(status, id));
+  /** Settles a task only while it is `pending`; true for the one call that changed it, which alone records the settle (overlapping submits cannot settle twice). */
+  const settle = (id: string, status: 'done' | 'failed'): boolean =>
+    inTransaction(db, () => db.prepare("UPDATE paste_tasks SET status = ? WHERE paste_id = ? AND status = 'pending'").run(status, id).changes > 0);
   /** KBOX-12: the proof over this task's challenge, its nonce spent whatever follows; the approver who signed, else `forbidden`. */
   const proven = (r: TaskRow, proof: ProofBytes): string => {
     const digest = Uint8Array.from(Buffer.from(r.digest_hex, 'hex'));
@@ -172,7 +176,7 @@ export function createPaste(deps: PasteDeps): Paste {
   };
   /** KBOX-69: an `add_spares` task settles `done` with its one `approval.decided` event (the submit already recorded the approver's decision). */
   const settleSpares = (id: string): void => {
-    settle(id, 'done');
+    if (!settle(id, 'done')) return;
     deps.events.append('approval.decided', { approval_id: id, decision: 'approved' });
     deps.events.append('approval.executed', { approval_id: id, result: 'done', reason_code: 'ok' });
     deps.audit.append({ action: 'approval.executed', subject: id, at: now(), detail: { result: 'done', reason_code: 'ok' } });
@@ -186,9 +190,10 @@ export function createPaste(deps: PasteDeps): Paste {
 
   /** The task can no longer be settled by a paste (no retry can change that): it is settled failed with the names-only code, and the paste is refused. */
   const refuse = (id: string, error: ApiError, code: string): never => {
-    settle(id, 'failed');
-    deps.events.append('approval.executed', { approval_id: id, result: 'failed', reason_code: code });
-    deps.audit.append({ action: 'approval.executed', subject: id, at: now(), detail: { result: 'failed', reason_code: code } });
+    if (settle(id, 'failed')) {
+      deps.events.append('approval.executed', { approval_id: id, result: 'failed', reason_code: code });
+      deps.audit.append({ action: 'approval.executed', subject: id, at: now(), detail: { result: 'failed', reason_code: code } });
+    }
     throw error;
   };
   /** The task's key reference exists: `conflict` `key_exists`. */
@@ -387,7 +392,7 @@ export function createPaste(deps: PasteDeps): Paste {
         return { keyref };
       } catch (error) {
         // The task stays pending for a retry (a fresh page gives a fresh nonce); the attempt is audited by its names-only reason.
-        const code = error instanceof ApiError ? (error.detail !== undefined && 'code' in error.detail ? error.detail.code : error.code) : 'failed';
+        const code = error instanceof ApiError ? namesOf(error) : 'failed';
         deps.audit.append({ action: 'approval.executed', subject: id, at: now(), detail: { result: 'failed', reason_code: code } });
         throw error;
       } finally {
@@ -405,21 +410,29 @@ export function createPaste(deps: PasteDeps): Paste {
       const approverId = proven(r, proof);
       // KBOX-69: after the proof and before any value, the key gone or being deleted settles the task failed and stores nothing.
       const whole = deps.spares.submitRefusal(keyref);
-      if (whole !== undefined) refuse(id, whole, whole.detail !== undefined && 'code' in whole.detail ? whole.detail.code : whole.code);
+      if (whole !== undefined) refuse(id, whole, namesOf(whole));
       if ('finished' in body) {
         deps.audit.append({ action: 'approval.decided', subject: id, at: now(), actor: approverId, detail: { decision: 'approved' } });
         settleSpares(id);
         return { results: [], held_total: deps.spares.heldBy(keyref, id) };
       }
       const results: ({ readonly index: number } & ValueOutcome)[] = [];
+      /** What the submit did, recorded whether it ran to its end or a step failure ended it: its audits, and `done` when what it held filled the pool. */
+      const close = (): void => {
+        if (results.length > 0) recordSpares(id, keyref, approverId, results);
+        // A submit that holds a value leaves the task pending (the owner may paste more) until the pool is full; one that holds none changes nothing.
+        if (results.some((x) => x.outcome === 'held') && deps.spares.inPool(keyref) >= POOL_MAX) settleSpares(id);
+      };
       try {
         for (const [index, value] of body.values.entries()) results.push({ index, ...(await deps.spares.check(keyref, id, value, body.values.slice(0, index))) });
-      } finally {
-        // What the submit did is recorded even when a step failure ends it early; the failure itself still propagates.
-        if (results.length > 0) recordSpares(id, keyref, approverId, results);
+      } catch (error) {
+        // The failure is never a value's outcome: what was held stays held and is recorded, then the failure goes out. A verifier gone mid-submit
+        // can settle nothing any more, so it fails the task as a one-value paste does.
+        close();
+        if (error instanceof ApiError && namesOf(error) === 'no_verifier') refuse(id, error, 'no_verifier');
+        throw error;
       }
-      // A submit that holds a value leaves the task pending (the owner may paste more) until the pool is full; one that holds none changes nothing.
-      if (results.some((x) => x.outcome === 'held') && deps.spares.inPool(keyref) >= POOL_MAX) settleSpares(id);
+      close();
       return { results, held_total: deps.spares.heldBy(keyref, id) };
     },
   };

@@ -21,6 +21,7 @@ import type { Teardown } from './fakes/loopback.ts';
 import { sourceOf } from './fakes/platform-entry.ts';
 import { CountingSpareControl, HeldVerifier } from './fakes/spare-paste-platform.ts';
 import { fakeStripe } from './fakes/stripe-api.ts';
+import { deleteWorld } from './support/delete-world.ts';
 import { routesWorld } from './support/routes-world.ts';
 import type { PasteView, RoutesWorld } from './support/routes-world.ts';
 
@@ -42,8 +43,11 @@ interface SpareWorld {
   readonly w: RoutesWorld;
   readonly control: CountingSpareControl;
   readonly verifier: HeldVerifier;
-  /** Which master the KBOX-57 choice gives: the one master, none, or one whose read fails inside `Lent.use`. */
-  readonly master: { mode: 'one' | 'none' | 'unreadable' };
+  /**
+   * Which master the KBOX-57 choice gives: the one master, none, or one whose read fails inside `Lent.use`. `unreadableFrom` makes the
+   * master unreadable from that read on (1 is the first), so an earlier value of a submit passes and a later one throws.
+   */
+  readonly master: { mode: 'one' | 'none' | 'unreadable'; unreadableFrom?: number; reads: number };
 }
 
 /** A master whose read fails: the box's own store failing inside `Lent.use`, which no spare control answer stands for (KBOX-72). */
@@ -62,14 +66,19 @@ async function world(t: Teardown & Parameters<typeof routesWorld>[0], o: { reado
     { ...createStripeEntry({ http: adapterHttpTo(await fakeStripe(t)) }), verifier: verifier.verifier },
     { id: QUIET, shape: { prefix: 'qt-', alphabet: 'hex', coreLength: { min: 32, max: 32 }, random: true }, classify: () => 'admin', unverified: [] },
   ];
-  const master: SpareWorld['master'] = { mode: 'one' };
+  const master: SpareWorld['master'] = { mode: 'one', reads: 0 };
   const w = await routesWorld(t, {
     source: (real: PlatformSource): PlatformSource => {
       const own = sourceOf(entries);
       return {
         ...real,
         platform: (id) => own.platform(id) ?? real.platform(id),
-        master: (platform, at, items) => (master.mode === 'none' ? { ok: false, code: 'no_master' } : master.mode === 'unreadable' ? { ok: true, value: unreadable } : real.master(platform, at, items)),
+        master: (platform, at, items) => {
+          master.reads += 1;
+          if (master.mode === 'none') return { ok: false, code: 'no_master' };
+          if (master.mode === 'unreadable' || (master.unreadableFrom !== undefined && master.reads >= master.unreadableFrom)) return { ok: true, value: unreadable };
+          return real.master(platform, at, items);
+        },
       };
     },
   });
@@ -435,6 +444,17 @@ test('KBOX-69 the same value twice in one submit holds the first and refuses the
   assert.equal(rowsOf(w, keyref).length, 1);
 });
 
+test('KBOX-69 an earlier value of the same submit counts as held even when it was refused: the same value twice, the first verifier_unreachable, comes back duplicate for the second and never reaches the verifier again', async (t) => {
+  const { w, verifier } = await world(t);
+  const keyref = seedKey(w, { name: 'APP', class: 'admin' });
+  verifier.unreachable.add(app('AAA1'));
+  const reply = await send(w, await openTask(w, keyref), { values: [app('AAA1'), app('AAA1')] });
+  assert.equal(reply.status, 422, reply.body);
+  assert.deepEqual(resultsOf(reply), [refused(0, 'verifier_unreachable'), refused(1, 'duplicate')]);
+  assert.deepEqual(verifier.seen, [app('AAA1')], 'the second copy is refused before the verifier');
+  assert.deepEqual(rowsOf(w, keyref), []);
+});
+
 test('KBOX-69 two submits of the same value whose verifier calls overlap hold it once', async (t) => {
   const { w, verifier } = await world(t);
   const keyref = seedKey(w, { name: 'APP', class: 'admin' });
@@ -559,9 +579,9 @@ test('KBOX-69 two listed keys whose hints fit, a listed hint that also fits the 
       s.control.keys.set('key_1', { id: 'key_1', name: 'one', hint: hintOf('AAA1'), status: 'active', expiresAt: null });
       s.master.mode = 'none';
     }],
-    ['an id that cannot be a path segment', (s) => {
-      s.control.keys.set('..', { id: '..', name: 'one', hint: hintOf('AAA1'), status: 'active', expiresAt: null });
-    }],
+    ...['', '.', '..'].map((id): [string, (s: SpareWorld) => void] => [`the id '${id}', which cannot be a path segment`, (s) => {
+      s.control.keys.set(id, { id, name: 'one', hint: hintOf('AAA1'), status: 'active', expiresAt: null });
+    }]),
   ];
   for (const [name, arrange] of cases) {
     const s = await world(t, { bound: true });
@@ -685,4 +705,132 @@ test('KBOX-69 KBOX-2 the canary value is absent from every response, audit row, 
     push: JSON.stringify(w.push.sent),
     journal: w.journal.join('\n'),
   });
+});
+
+// --- a task settles exactly once; a step failure part way through a submit; a demoted key -----------------------------------------------
+
+const executedEvents = (w: RoutesWorld, id: string) => w.parts.events.after(0).filter((e) => e.kind === 'approval.executed' && e.data['approval_id'] === id);
+const auditsOf = (w: RoutesWorld, action: string, subject: string) => w.parts.audit.read(0).entries.filter((r) => r.action === action && r.ref === subject);
+
+test('KBOX-69 two overlapping submits that together fill the pool settle the task once: exactly one approval.decided and one approval.executed', async (t) => {
+  const { w, verifier } = await world(t);
+  const keyref = seedKey(w, { name: 'APP', class: 'admin' });
+  fill(w, keyref, POOL_MAX - 2);
+  const id = await openTask(w, keyref);
+  verifier.accepted.add(app('AAA1')).add(app('BBB2')).add(app('CCC3'));
+  verifier.hold();
+  const two = send(w, id, { values: [app('BBB2'), app('CCC3')] });
+  await waitUntil(() => verifier.seen.length === 1, 'the two-value submit to reach the verifier');
+  const one = send(w, id, { values: [app('AAA1')] });
+  await waitUntil(() => verifier.seen.length === 2, 'the one-value submit to reach the verifier');
+  verifier.release();
+  // The second value of the two-value submit, if it gets as far as the verifier, waits until both first values are stored.
+  verifier.hold();
+  await waitUntil(() => rowsOf(w, keyref).length === POOL_MAX, 'the pool to fill');
+  verifier.release();
+  const replies = await Promise.all([two, one]);
+  assert.deepEqual(replies.map((r) => r.status), [200, 200]);
+  assert.equal(rowsOf(w, keyref).length, POOL_MAX);
+  assert.equal(await stillPending(w, id), false);
+  assert.deepEqual(decidedEvents(w, id).map((e) => e.data['decision']), ['approved']);
+  assert.deepEqual(executedEvents(w, id).map((e) => [e.data['result'], e.data['reason_code']]), [['done', 'ok']]);
+  assert.equal(auditsOf(w, 'approval.executed', id).length, 1);
+});
+
+test('KBOX-69 finished lands while another submit is in flight and that submit then fills the pool: the task settles once, with one approval.decided and one approval.executed', async (t) => {
+  const { w, verifier } = await world(t);
+  const keyref = seedKey(w, { name: 'APP', class: 'admin' });
+  fill(w, keyref, POOL_MAX - 1);
+  const id = await openTask(w, keyref);
+  verifier.accepted.add(app('AAA1'));
+  verifier.hold();
+  const inFlight = send(w, id, { values: [app('AAA1')] });
+  await waitUntil(() => verifier.seen.length === 1, 'the submit to reach the verifier');
+  const done = await send(w, id, { finished: true });
+  assert.equal(done.status, 200, done.body);
+  verifier.release();
+  const reply = await inFlight;
+  assert.equal(reply.status, 200, reply.body);
+  assert.deepEqual(resultsOf(reply), [held(0, 'unbound')]);
+  assert.deepEqual(decidedEvents(w, id).map((e) => e.data['decision']), ['approved']);
+  assert.deepEqual(executedEvents(w, id).map((e) => [e.data['result'], e.data['reason_code']]), [['done', 'ok']]);
+  assert.equal(auditsOf(w, 'approval.executed', id).length, 1);
+});
+
+test('KBOX-69 a step that throws after earlier values were held keeps them, records the submit for them, leaves the task pending and answers 500', async (t) => {
+  const { w, verifier, master } = await world(t, { bound: true });
+  const keyref = seedKey(w, { name: 'APP', class: 'admin' });
+  const id = await openTask(w, keyref);
+  verifier.accepted.add(app('AAA1')).add(app('BBB2'));
+  master.unreadableFrom = 2;
+  const reply = await send(w, id, { values: [app('AAA1'), app('BBB2')] });
+  assert.equal(reply.status, 500, reply.body);
+  assert.equal(reply.body.includes('unbound'), false, 'the throw is not turned into a value\'s outcome');
+  assert.equal(rowsOf(w, keyref).length, 1, 'the first value stays held');
+  assert.deepEqual(filesOf(w, keyref), [1]);
+  assert.deepEqual(auditsOf(w, 'spares.pasted', keyref).map((r) => r.detail), [{ paste_id: id, held: 1, refused: 0 }]);
+  assert.deepEqual(auditsOf(w, 'approval.decided', id).map((r) => [r.actor, r.detail]), [[w.ownerId, { decision: 'approved' }]]);
+  assert.equal(await stillPending(w, id), true);
+  assert.deepEqual(decidedEvents(w, id), []);
+});
+
+test('KBOX-69 a submit whose held values filled the pool settles the task done before a later value\'s throw goes out', async (t) => {
+  const { w, verifier } = await world(t);
+  const keyref = seedKey(w, { name: 'APP', class: 'admin' });
+  fill(w, keyref, POOL_MAX - 1);
+  const id = await openTask(w, keyref);
+  verifier.accepted.add(app('AAA1'));
+  verifier.withdrawAfter = 1;
+  const reply = await send(w, id, { values: [app('AAA1'), app('BBB2')] });
+  assert.equal(reply.status, 422, reply.body);
+  assert.match(reply.body, /"no_verifier"/);
+  assert.equal(rowsOf(w, keyref).length, POOL_MAX);
+  assert.equal(await stillPending(w, id), false);
+  assert.deepEqual(decidedEvents(w, id).map((e) => e.data['decision']), ['approved']);
+  assert.deepEqual(executedEvents(w, id).map((e) => [e.data['result'], e.data['reason_code']]), [['done', 'ok']], 'the task is done, not failed');
+});
+
+test('KBOX-58 KBOX-69 a verifier that is gone part way through a submit (rejected no_verifier) settles the task failed, keeps the values held before it and records the submit', async (t) => {
+  const { w, verifier } = await world(t);
+  const keyref = seedKey(w, { name: 'APP', class: 'admin' });
+  const id = await openTask(w, keyref);
+  verifier.accepted.add(app('AAA1'));
+  verifier.withdrawAfter = 1;
+  const reply = await send(w, id, { values: [app('AAA1'), app('BBB2')] });
+  assert.equal(reply.status, 422, reply.body);
+  assert.match(reply.body, /"no_verifier"/);
+  assert.equal(rowsOf(w, keyref).length, 1, 'the first value stays held');
+  assert.equal(await stillPending(w, id), false);
+  assert.deepEqual(executedEvents(w, id).map((e) => [e.data['result'], e.data['reason_code']]), [['failed', 'no_verifier']]);
+  assert.deepEqual(decidedEvents(w, id), []);
+  assert.deepEqual(auditsOf(w, 'spares.pasted', keyref).map((r) => r.detail), [{ paste_id: id, held: 1, refused: 0 }]);
+});
+
+test('KBOX-69 a submit for a key demoted from admin since the task opened is refused pool_class whole: the task settles failed and nothing is stored', async (t) => {
+  const { w, verifier } = await world(t);
+  const keyref = seedKey(w, { name: 'APP', class: 'admin' });
+  const id = await openTask(w, keyref);
+  verifier.accepted.add(app('AAA1'));
+  const key = w.parts.meta.snapshot().keys.find((k) => k.keyref === keyref);
+  assert.ok(key);
+  w.parts.meta.putKey({ ...key, class: 'ordinary' });
+  const reply = await send(w, id, { values: [app('AAA1')] });
+  assert.equal(reply.status, 422, reply.body);
+  assert.match(reply.body, /"pool_class"/);
+  assert.deepEqual(rowsOf(w, keyref), []);
+  assert.deepEqual(filesOf(w, keyref), []);
+  assert.deepEqual(verifier.seen, []);
+  assert.equal(await stillPending(w, id), false);
+  assert.deepEqual(executedEvents(w, id).map((e) => [e.data['result'], e.data['reason_code']]), [['failed', 'pool_class']]);
+});
+
+test('KBOX-62 KBOX-69 approving a deletion of the key expires its pending add_spares task when the deletion opens, through the real executor', async (t) => {
+  const w = await deleteWorld(t);
+  const keyref = await w.addKey();
+  const task = w.rotation.paste.open({ action: { kind: 'add_spares', keyref }, requester: { kind: 'box' } });
+  w.platform.answer = 200;
+  await w.approveDelete(keyref);
+  assert.equal(w.rotation.paste.hasPending(task.slot), false);
+  assert.equal((w.parts.db.prepare('SELECT status FROM paste_tasks WHERE paste_id = ?').get(task.paste_id) as { status: string }).status, 'expired');
+  assert.ok(w.events('approval.decided').some((e) => e['approval_id'] === task.paste_id && e['decision'] === 'expired'));
 });
