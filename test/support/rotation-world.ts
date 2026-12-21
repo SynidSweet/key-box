@@ -16,6 +16,8 @@ import { createReconciler } from '../../src/shell/reconcile.ts';
 import type { Reconciler } from '../../src/shell/reconcile.ts';
 import { createRotationStore } from '../../src/shell/rotation-store.ts';
 import type { RotationStore } from '../../src/shell/rotation-store.ts';
+import { createSpareStore } from '../../src/shell/spare-store.ts';
+import { createSpareTaker } from '../../src/shell/spare-take.ts';
 import { openCore } from '../../src/shell/core.ts';
 import type { CoreParts } from '../../src/shell/core.ts';
 import { FakePlatformWorld } from '../fakes/platform.ts';
@@ -74,6 +76,8 @@ export interface WorldOptions {
   readonly source?: (real: PlatformSource) => PlatformSource;
   /** KBOX-55: the box's identity and the scanner's sink a box-made key's proof is made with; none: such a run fails `identity_unconfigured`. */
   readonly federation?: Federation;
+  /** KBOX-71: the orchestrator is given a `SpareTaker` over the world's own meta.db (and its vault and platform source); none: no taker, as before. */
+  readonly spares?: true;
 }
 
 export interface RotationWorld {
@@ -285,6 +289,9 @@ export async function rotationWorld(t: TestContext, options: WorldOptions = {}):
         events,
         push,
         ...(options.federation === undefined ? {} : { federation: options.federation }),
+        ...(options.spares === undefined
+          ? {}
+          : { spares: createSpareTaker({ store, spares: createSpareStore(parts.db, clock, parts.vault), vault, platform: source.platform, master: source.master, clock, scheduler: clock, audit: parts.audit, events }) }),
         checkpoint: async (point: Point): Promise<void> => {
           checkpoints.seen.push(point);
           const n = (counts.get(point) ?? 0) + 1;
