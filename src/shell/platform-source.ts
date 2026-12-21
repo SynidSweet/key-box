@@ -36,6 +36,9 @@ function revokedOf(entry: PlatformEntry): RevokedProof | undefined {
   return { ...(statuses === undefined ? {} : { statuses }), ...(lister ? { lister: true as const } : {}) };
 }
 
+/** KBOX-72 (P0): a spare may be bound only while none of the entry's `spares.bindsWith` probes is still listed as unverified. */
+const bindsSpares = (entry: PlatformEntry): boolean => entry.spares !== undefined && entry.spares.bindsWith.every((probe) => !entry.unverified.includes(probe));
+
 const kitOf = (entry: PlatformEntry): PlatformKit => ({
   ...(entry.issuer === undefined ? {} : { issuer: entry.issuer }),
   ...(entry.lister === undefined ? {} : { lister: entry.lister }),
@@ -48,6 +51,7 @@ const kitOf = (entry: PlatformEntry): PlatformKit => ({
   ...(entry.locationProver === undefined ? {} : { locationProver: entry.locationProver }),
   ...(entry.retirer === undefined ? {} : { retirer: entry.retirer }),
   ...(entry.spares === undefined ? {} : { spares: entry.spares }),
+  ...(bindsSpares(entry) ? { bindsSpares: true as const } : {}),
   ...(entry.verifyHints === undefined ? {} : { verifyHints: entry.verifyHints }),
   ...(entry.boxKey === undefined ? {} : { boxKey: entry.boxKey }),
   ...(entry.boxKeyPublisher === undefined ? {} : { boxKeyPublisher: entry.boxKeyPublisher }),

@@ -37,7 +37,7 @@ export interface AllowRule {
 
 export type Action =
   | { readonly kind: 'add_key'; readonly platform: string; readonly name: string; readonly projects: readonly string[]; readonly scope: { readonly items: readonly string[] }; readonly location?: KeyLocation; readonly mark_admin?: true; readonly label?: string }
-  | { readonly kind: 'delete_key' | 'rotate_key' | 'demote'; readonly keyref: string }
+  | { readonly kind: 'delete_key' | 'rotate_key' | 'demote' | 'add_spares'; readonly keyref: string }
   | { readonly kind: 'grant' | 'revoke_grant'; readonly keyref: string; readonly machine: string }
   | { readonly kind: 'add_destination' | 'remove_destination'; readonly keyref: string; readonly destination: Destination }
   | { readonly kind: 'set_allow_rules'; readonly keyref: string; readonly rules: readonly AllowRule[] }
@@ -68,11 +68,22 @@ export const ACTION_KINDS = [
   'approver_remove',
   'install_update',
   'enrol',
+  'add_spares',
 ] as const satisfies readonly ActionKind[];
 
-/** The kinds `POST /api/proposals` creates; add_key, install_update and enrol have their own routes (KBOX-53), and
- * approver_add is box-originated (KBOX-7): only a registered new device's keys open one. */
-export const PROPOSAL_ROUTE_KINDS = ACTION_KINDS.filter((k) => k !== 'add_key' && k !== 'install_update' && k !== 'enrol' && k !== 'approver_add');
+/**
+ * KBOX-69, KBOX-53: the kinds only a paste task settles. Such a task is the approval of its one action: no approval row is ever opened for it,
+ * no executor is wired for it, and `POST /api/proposals` refuses it.
+ */
+export const PASTE_ONLY_KINDS = ['add_spares'] as const satisfies readonly ActionKind[];
+export type PasteOnlyKind = (typeof PASTE_ONLY_KINDS)[number];
+/** The kinds that can have an approval row: every kind but the paste-only ones. */
+export type ApprovalKind = Exclude<ActionKind, PasteOnlyKind>;
+const isPasteOnly = (kind: ActionKind): boolean => (PASTE_ONLY_KINDS as readonly ActionKind[]).includes(kind);
+
+/** The kinds `POST /api/proposals` creates; add_key, install_update and enrol have their own routes (KBOX-53), approver_add is box-originated
+ * (KBOX-7): only a registered new device's keys open one, and a paste-only kind is never an approval (KBOX-69). */
+export const PROPOSAL_ROUTE_KINDS = ACTION_KINDS.filter((k) => k !== 'add_key' && k !== 'install_update' && k !== 'enrol' && k !== 'approver_add' && !isPasteOnly(k));
 
 const refused = { ok: false } as const;
 const KEYREF = text(NAME);
@@ -95,6 +106,7 @@ const FLAT: { readonly [K in ActionKind]: Schema } = {
   approver_remove: { kind: text(/^approver_remove$/), approver_id: text(APPROVER_ID) },
   install_update: { kind: text(/^install_update$/), install: text(HASH), commit: text(COMMIT), base: text(HASH) },
   enrol: { kind: text(/^enrol$/), label: text(ENROL_LABEL), token_sha256: text(HASH), address: text(ADDRESS_TEXT) },
+  add_spares: { kind: text(/^add_spares$/), keyref: KEYREF },
 };
 
 /** The nested members of a kind, by name. */

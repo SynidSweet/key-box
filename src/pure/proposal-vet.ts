@@ -37,6 +37,9 @@ export const vetAction =
       case 'install_update':
       case 'enrol':
         return 'ok';
+      // KBOX-69: a paste-only kind never has an approval row; its paste task is its approval.
+      case 'add_spares':
+        return 'rejected';
     }
   };
 

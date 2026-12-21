@@ -76,7 +76,26 @@ export function titleOf(action: Action): string {
       return `Install key box version ${short(action.install)}`;
     case 'enrol':
       return 'Enrol a machine for relay';
+    case 'add_spares':
+      return `Spare keys for ${action.keyref}`;
   }
+}
+
+/** KBOX-69: how to make a spare on each pool platform so that it can stand in for the key; a platform not listed has no extra line. */
+const SPARE_GUIDANCE: Readonly<Record<string, string>> = {
+  anthropic: 'In the Console give each spare no expiry, the same workspace as this key, and a name that does not start with kbox_.',
+  stripe: 'Use Create restricted key, never Rotate key (that ends the key in use). Give each spare the same permissions and access policy. Stripe shows a live key once: paste each one as it is shown.',
+};
+
+/** KBOX-69: the spare page's sentences: how to make them, the platform's guidance, and after a submit how many the task holds. */
+function spareLines(keyref: string, held: number | undefined): string[] {
+  const platform = platformOfKeyref(keyref);
+  const guidance = Object.hasOwn(SPARE_GUIDANCE, platform) ? SPARE_GUIDANCE[platform] : undefined;
+  return [
+    `Make each spare at ${platform} the way you made this key, then paste them here. The box keeps them and uses one each time this key is replaced.`,
+    ...(guidance === undefined ? [] : [guidance]),
+    ...(held === undefined || held === 0 ? [] : [`Held ${held} spare keys. Paste more, or tap Finished.`]),
+  ];
 }
 
 /** KBOX-57, KBOX-12: where the platform will hold the key, each field the location names (the action parser refuses an empty one). */
@@ -135,6 +154,8 @@ function sentences(action: Action, ctx: PageContext): string[] {
       return [`Install key box version ${short(action.install)} (commit ${short(action.commit)}) over version ${short(action.base)}`, ...changeLines(ctx.update), FIXED.update, FIXED.egressLimits];
     case 'enrol':
       return [enrolSentence(action.label, action.address)];
+    case 'add_spares':
+      return spareLines(action.keyref, ctx.sparesHeld);
   }
 }
 
@@ -179,6 +200,8 @@ export interface PageContext {
   readonly runtimeDestination?: true;
   /** delete_key (KBOX-62): what the deletion does; absent when the box could not tell (no such key). */
   readonly deletion?: DeletionFacts;
+  /** add_spares (KBOX-69): how many spare keys the task's submits have held so far; absent or 0: none yet. */
+  readonly sparesHeld?: number;
 }
 
 /** KBOX-62: what a deletion of a stored key will do, as its page says it. */

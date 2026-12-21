@@ -29,6 +29,7 @@ import { createDeletionDriver } from './delete-run.ts';
 import { createDeletionStore } from './deletion-store.ts';
 import { createKeyDelete } from './key-delete.ts';
 import type { KeyDelete } from './key-delete.ts';
+import { createSparePaste } from './spare-paste.ts';
 import { createSpareStore } from './spare-store.ts';
 import type { SpareStore } from './spare-store.ts';
 import { createRotationStore } from './rotation-store.ts';
@@ -55,7 +56,7 @@ export interface RotationDeps {
   readonly parts: CoreParts;
   readonly approvals: Pick<Approvals, 'propose' | 'sweep'>;
   /** KBOX-62: what a deletion records on approvals: expiring those naming its key, its result, and start-up's repair. */
-  readonly approvalRecords: Pick<Approvals, 'expireNaming' | 'executed' | 'interruptOne' | 'waiting'>;
+  readonly approvalRecords: Pick<Approvals, 'expireNaming' | 'executed' | 'interruptOne' | 'waiting' | 'pending'>;
   readonly approvers: Approvers;
   readonly push: Push;
   readonly clock: Clock;
@@ -116,11 +117,16 @@ export function openRotation(deps: RotationDeps): Rotation {
   const orchestrator = createOrchestrator({ ...deps.source, store, meta: parts.meta, vault: parts.vault, clock: deps.clock, scheduler: deps.scheduler, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, deletion: deletionDriver, ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }), ...(deps.federation === undefined ? {} : { federation: deps.federation }) });
   const reconciler = createReconciler({ ...deps.source, store, audit: deps.audit, events: parts.events, clock: deps.clock, orchestrator });
   const watch = createProofWatch({ ...deps.source, store, ledgers, vault: parts.vault, audit: deps.audit, clock: deps.clock, scheduler: deps.scheduler });
-  const paste = createPaste({ db: parts.db, approvers: deps.approvers, clock: deps.clock, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, meta: parts.meta, source: deps.source, orchestrator, store, vault: parts.vault, ...(deps.journal === undefined ? {} : { journal: deps.journal }) });
+  /** KBOX-69, KBOX-62: the key has an open deletion or a pending `delete_key`, so no spare may join it. */
+  const deleting = (keyref: string): boolean =>
+    ledgers.isOpen(keyref) || deps.approvalRecords.pending('delete_key').some((a) => a.action.kind === 'delete_key' && a.action.keyref === keyref);
+  const journal = deps.journal === undefined ? {} : { journal: deps.journal };
+  const sparePaste = createSparePaste({ store, spares, vault: parts.vault, source: deps.source, clock: deps.clock, deleting, ...journal });
+  const paste = createPaste({ db: parts.db, approvers: deps.approvers, clock: deps.clock, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, meta: parts.meta, source: deps.source, orchestrator, store, vault: parts.vault, spares: sparePaste, ...journal });
   const deletion = createKeyDelete({ store, ledgers, spares, source: deps.source, vault: parts.vault, meta: parts.meta, approvals: deps.approvalRecords, expireNaming, orchestrator, audit: deps.audit, clock: deps.clock, random: deps.random, ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }) });
   const delivery = { store, vault: parts.vault, audit: deps.audit, events: parts.events, clock: deps.clock };
   const routes = [
-    ...keyRoutes({ store, meta: parts.meta, orchestrator, approvals: deps.approvals, paste, source: deps.source, random: deps.random }),
+    ...keyRoutes({ store, meta: parts.meta, orchestrator, approvals: deps.approvals, paste, spares: sparePaste, source: deps.source, random: deps.random }),
     ...deliveryRoutes(delivery),
     ...pasteRoutes(paste),
   ];

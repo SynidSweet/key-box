@@ -35,6 +35,11 @@ export interface PlatformKit {
   readonly retirer?: Retirer;
   /** KBOX-72: lists the platform's keys and switches one on or off, for the spare key pool; none: the entry's spares are live and unbound, and a deletion's owner ends them (KBOX-74). */
   readonly spares?: SpareControl;
+  /**
+   * KBOX-69 step 6, KBOX-72 (P0): the entry declares `spares` and its `unverified` list names none of `spares.bindsWith`, so a pasted spare may be
+   * bound to a listed platform key. None: every spare of the platform is held unbound and no listing is made for it.
+   */
+  readonly bindsSpares?: true;
   /** The entry's verify hints (KBOX-40); none: the paste page offers no choice. */
   readonly verifyHints?: readonly string[];
   /**

@@ -18,8 +18,15 @@ export interface RotateKey {
   readonly kind: 'rotate_key';
   readonly keyref: string;
 }
-/** The two kinds a paste can settle (KBOX-12). */
-export type PasteAction = AddKey | RotateKey;
+/** KBOX-69: adding spares to one stored key; only a paste task settles it. */
+export interface AddSpares {
+  readonly kind: 'add_spares';
+  readonly keyref: string;
+}
+/** The two kinds one pasted value settles (KBOX-12). */
+export type OneValueAction = AddKey | RotateKey;
+/** The kinds a paste task settles: one value for a new key or a rotation (KBOX-12), several submits of spares (KBOX-69). */
+export type PasteAction = OneValueAction | AddSpares;
 
 /** What a key request needs of its platform: the class of a scope at a location, how a key is made, and the location fields it declares. */
 export interface KeyConfig {

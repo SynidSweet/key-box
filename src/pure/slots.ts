@@ -22,6 +22,7 @@ export function slotOf(action: Action): string {
     case 'demote':
     case 'set_allow_rules':
     case 'set_schedule':
+    case 'add_spares':
       return `${action.kind}:${action.keyref}`;
     case 'grant':
     case 'revoke_grant':

@@ -1,8 +1,10 @@
 // KBOX-12 (revision 8): does a pasted value equal one the vault already holds for a key of the same platform? A paste of a held value would
-// store it as a new generation and step 10 would then end the key every destination uses. The walk reads each stored value only inside
-// `Lent.use` and the copy is wiped when `use` ends; the answer is closed (`unique`, `duplicate`, `unreadable`) and fails closed.
+// store it as a new generation and step 10 would then end the key every destination uses. The walk covers each key's generation files and its
+// spare files (KBOX-69: a value held as a spare is held too). It reads each stored value only inside `Lent.use` and the copy is wiped when `use`
+// ends; the answer is closed (`unique`, `duplicate`, `unreadable`) and fails closed.
 import { timingSafeEqual } from 'node:crypto';
 import type { Vault } from '../ports/vault.ts';
+import { spareRef } from '../pure/spares.ts';
 import type { RotationStore } from './rotation-store.ts';
 
 export type HeldVerdict = 'unique' | 'duplicate' | 'unreadable';
@@ -29,6 +31,18 @@ const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.leng
 export async function checkHeld(deps: HeldValuesDeps, query: HeldQuery): Promise<HeldVerdict> {
   const { value, rotating } = query;
   if ((query.extra ?? []).some((other) => sameBytes(value, other))) return 'duplicate';
+  const found = await findHeld(deps, query.platform, (stored) => sameBytes(value, stored), rotating);
+  return found === 'found' ? 'duplicate' : found === 'none' ? 'unique' : 'unreadable';
+}
+
+/**
+ * KBOX-69 step 6, the reverse check: whether any value the vault holds for the platform's keys (generation files and spare files) passes `fits`.
+ * `unreadable` when one cannot be read: the caller cannot say none does.
+ */
+export const anyHeld = (deps: HeldValuesDeps, platform: string, fits: (stored: Uint8Array) => boolean): Promise<'found' | 'none' | 'unreadable'> => findHeld(deps, platform, fits, undefined);
+
+/** The walk: every key of the platform, its generation files (but the rotated key's failed-store leftover) and then its spare files. */
+async function findHeld(deps: HeldValuesDeps, platform: string, test: (stored: Uint8Array) => boolean, rotating: string | undefined): Promise<'found' | 'none' | 'unreadable'> {
   let heads: ReturnType<HeldValuesDeps['store']['keys']>;
   try {
     heads = deps.store.keys();
@@ -37,21 +51,16 @@ export async function checkHeld(deps: HeldValuesDeps, query: HeldQuery): Promise
     return 'unreadable';
   }
   for (const head of heads) {
-    if (head.platform !== query.platform) continue;
-    const verdict = await checkKey(deps, head.keyref, value, head.keyref === rotating);
-    if (verdict !== 'unique') return verdict;
+    if (head.platform !== platform) continue;
+    const gens = await checkGens(deps, head.keyref, test, head.keyref === rotating);
+    if (gens !== 'none') return gens;
+    const spares = await checkFiles(deps, spareRef(head.keyref), test, () => false);
+    if (spares !== 'none') return spares;
   }
-  return 'unique';
+  return 'none';
 }
 
-async function checkKey(deps: HeldValuesDeps, keyref: string, value: Uint8Array, rotating: boolean): Promise<HeldVerdict> {
-  let files: readonly number[];
-  try {
-    files = deps.vault.generations(keyref);
-  } catch {
-    deps.journal?.(`held_values_unreadable keyref=${keyref}`);
-    return 'unreadable';
-  }
+async function checkGens(deps: HeldValuesDeps, keyref: string, test: (stored: Uint8Array) => boolean, rotating: boolean): Promise<'found' | 'none' | 'unreadable'> {
   let rows: readonly number[];
   try {
     rows = deps.store.gens(keyref).map((g) => g.gen);
@@ -60,16 +69,27 @@ async function checkKey(deps: HeldValuesDeps, keyref: string, value: Uint8Array,
     return 'unreadable';
   }
   const top = rows.reduce((a, b) => Math.max(a, b), 0);
+  // The leftover of a failed store (put done, row not): never pushed, so the owner may retry with the same value.
+  return checkFiles(deps, keyref, test, (gen) => rotating && !rows.includes(gen) && gen > top);
+}
+
+/** Every file the vault lists under `ref` but those `skip` names; the journal names the ref and the generation, never a value. */
+async function checkFiles(deps: HeldValuesDeps, ref: string, test: (stored: Uint8Array) => boolean, skip: (gen: number) => boolean): Promise<'found' | 'none' | 'unreadable'> {
+  let files: readonly number[];
+  try {
+    files = deps.vault.generations(ref);
+  } catch {
+    deps.journal?.(`held_values_unreadable keyref=${ref}`);
+    return 'unreadable';
+  }
   for (const gen of files) {
-    // The leftover of a failed store (put done, row not): never pushed, so the owner may retry with the same value.
-    if (rotating && !rows.includes(gen) && gen > top) continue;
+    if (skip(gen)) continue;
     try {
-      const same = await deps.vault.lend(keyref, gen).use((stored) => Promise.resolve(sameBytes(value, stored)));
-      if (same) return 'duplicate';
+      if (await deps.vault.lend(ref, gen).use((stored) => Promise.resolve(test(stored)))) return 'found';
     } catch {
-      deps.journal?.(`held_values_unreadable keyref=${keyref} gen=${gen}`);
+      deps.journal?.(`held_values_unreadable keyref=${ref} gen=${gen}`);
       return 'unreadable';
     }
   }
-  return 'unique';
+  return 'none';
 }

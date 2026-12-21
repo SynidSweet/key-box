@@ -14,6 +14,7 @@
 <p id="phrase" class="status"></p>
 <div id="words" class="card"></div>
 <div class="card">
+<div id="one">
 <label id="hint-row" hidden>Check the key with
 <select id="hint"></select>
 </label>
@@ -21,6 +22,13 @@
 <input id="value" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
 </label>
 <button id="send">Paste and approve</button>
+</div>
+<div id="spares" hidden>
+<div id="spare-fields"></div>
+<button id="add-field" type="button">Add a field</button>
+<button id="send-spares">Paste and approve</button>
+<button id="finish" type="button">Finished</button>
+</div>
 <p id="status" class="status" role="status"></p>
 </div>
 </main>

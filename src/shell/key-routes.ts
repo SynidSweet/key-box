@@ -20,6 +20,7 @@ import { isRecord, only } from './routes-approve.ts';
 import { overlapOf, proposalRefusal, rotatesByPaste, verifierFor } from './rotation-ports.ts';
 import type { PlatformSource } from './rotation-ports.ts';
 import type { DestinationRow, RotationStore } from './rotation-store.ts';
+import type { SparePaste } from './spare-paste.ts';
 import type { KeyLocation } from '../ports/types.ts';
 
 export interface KeyRouteDeps {
@@ -28,6 +29,8 @@ export interface KeyRouteDeps {
   readonly orchestrator: Orchestrator;
   readonly approvals: Pick<Approvals, 'propose'>;
   readonly paste: Paste;
+  /** KBOX-69: which keys may have a spare task opened (`POST /api/spares`). */
+  readonly spares: Pick<SparePaste, 'openRefusal'>;
   readonly source: PlatformSource;
   readonly random: Random;
 }
@@ -146,6 +149,21 @@ export function keyRoutes(deps: KeyRouteDeps): Route[] {
         const proposed = deps.approvals.propose({ action, requester: { kind: 'token', label: actor } });
         store.setStatus(body.keyref, 'awaiting_approval');
         return { status: 202, json: { approval_id: proposed.approval_id } };
+      },
+    }),
+
+    // KBOX-69, KBOX-34: opens the key's spare task (the approval of adding spares to it, KBOX-7); slot conflicts answer as any paste task's do.
+    parsedRoute({
+      method: 'POST',
+      path: '/api/spares',
+      surface: 'api',
+      scope: 'control',
+      parse: parseKeyrefBody,
+      handle: ({ body, actor }) => {
+        const refused = deps.spares.openRefusal(body.keyref);
+        if (refused !== undefined) throw refused;
+        const opened = deps.paste.open({ action: { kind: 'add_spares', keyref: body.keyref }, requester: { kind: 'token', label: actor } });
+        return { status: 202, json: { paste_task_id: opened.paste_id } };
       },
     }),
   ];

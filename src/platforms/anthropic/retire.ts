@@ -4,22 +4,13 @@
 // through the verifier that the old value is rejected before it marks the generation `retired`.
 import type { AdapterHttp } from '../../ports/http.ts';
 import type { Retirer } from '../../ports/issuer.ts';
+import { hintMatches } from '../../pure/key-hint.ts';
 import { call, failureOf, segment } from './call.ts';
 import { AnthropicError } from './errors.ts';
 import { DEFAULT_PAGE_SIZE, readKeys } from './keys.ts';
 
-/**
- * Whether a list `hint` fits a key value: the hint is the start and the end of the value around `...`.
- * UNVERIFIED (anthropic.key-formats): that shape of `partial_key_hint` is assumed; a hint of another shape matches nothing.
- */
-export function hintMatches(hint: string | undefined, value: string): boolean {
-  if (hint === undefined) return false;
-  const at = hint.indexOf('...');
-  if (at < 1) return false;
-  const head = hint.slice(0, at);
-  const tail = hint.slice(at + 3);
-  return tail.length > 0 && value.length >= head.length + tail.length && value.startsWith(head) && value.endsWith(tail);
-}
+// The one hint function, shared with the spare paste's binding (KBOX-69 step 6); exported here as the adapter always did.
+export { hintMatches };
 
 /**
  * The entry's retirer: sets the live key matching `old` to `inactive` with the admin key (the master). 'absent' when no live key matches or the

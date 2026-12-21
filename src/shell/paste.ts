@@ -1,7 +1,8 @@
 // KBOX-12: the phone paste flow. A paste task is a proposal that sits in the slot of its action (`add_key` or `rotate_key`) and is
 // settled by the owner's paste: the passkey assertion and device-key signature over SHA-256("kbox-v1-paste" || pasteId || actionDigest || nonce)
 // ARE the approval of that one action. The value is checked (16-byte floor, the key's strict shape, its kind, not a value the box holds, the verifier that applies to the key), stored, and never
-// echoed. A task is only in the app: the box sends no link to it.
+// echoed. A task is only in the app: the box sends no link to it. An `add_spares` task (KBOX-69) takes several signed submits of up to
+// SPARES_PER_SUBMIT values each, checked one by one (`spare-paste.ts`), and settles `done` on `finished` or when the key's pool is full.
 import type { DatabaseSync } from 'node:sqlite';
 import type { Audit } from '../ports/audit.ts';
 import type { Clock } from '../ports/clock.ts';
@@ -11,14 +12,14 @@ import type { Push } from '../ports/push.ts';
 import type { Random } from '../ports/random.ts';
 import { actionDigest, pasteChallenge } from '../pure/challenge.ts';
 import { keyrefOf, matchesShape } from '../pure/class.ts';
-import { ApiError } from '../pure/errors.ts';
+import { ApiError, errorBody } from '../pure/errors.ts';
 import { shapeOfKey } from '../pure/platform-shape.ts';
 import { decideSlot, parseRequester, requesterText, slotOf } from '../pure/slots.ts';
 import type { Requester } from '../pure/slots.ts';
 import { FIXED, renderPage, titleOf } from '../pure/words.ts';
 import type { Reason } from '../pure/words.ts';
-import { makeLent } from '../pure/lent.ts';
 import type { Parsed } from '../pure/schemas.ts';
+import { POOL_MAX, SPARES_PER_SUBMIT } from '../pure/spares.ts';
 import { parseProof } from './approvers.ts';
 import type { Approvers, ProofBytes } from './approvers.ts';
 import { file } from './routes-approve.ts';
@@ -31,14 +32,14 @@ import type { RotationStore } from './rotation-store.ts';
 import type { KeyKind, Verifier } from '../ports/issuer.ts';
 import type { KeyClass, KeyLocation, KeyShape } from '../ports/types.ts';
 import type { Vault } from '../ports/vault.ts';
-import type { PasteAction } from './new-key.ts';
+import type { OneValueAction, PasteAction } from './new-key.ts';
+import { PASTE_FLOOR_BYTES, askVerifier } from './paste-checks.ts';
+import type { SparePaste, ValueOutcome } from './spare-paste.ts';
 import type { Orchestrator } from './orchestrator.ts';
-import { kindOfStored, kitFor, storedPlacement, verifierFor, verifyTargetOf } from './rotation-ports.ts';
+import { kindOfStored, kitFor, storedPlacement, verifierFor } from './rotation-ports.ts';
 import type { PlatformKit, PlatformSource } from './rotation-ports.ts';
 
 export const PASTE_TTL_MS = 14 * 24 * 3600_000;
-/** The core length floor of KBOX-12 (open point 2: one constant). */
-export const PASTE_FLOOR_BYTES = 16;
 const VALUE_LIMIT = 4096;
 /** A hint name is at most 32 characters (KBOX-23); a longer one is not a request this route understands. */
 const VERIFY_HINT_LIMIT = 64;
@@ -75,6 +76,17 @@ export interface PasteDeps {
   readonly vault: Pick<Vault, 'lend' | 'generations'>;
   /** A fixed code for the journal when a held value cannot be read; never a value. */
   readonly journal?: (code: string) => void;
+  /** KBOX-69: the checks of a spare submit, value by value. */
+  readonly spares: SparePaste;
+}
+
+/** KBOX-69: one spare submit's values, or the owner's `finished`. */
+export type SpareSubmit = { readonly values: readonly string[] } | { readonly finished: true };
+
+/** KBOX-69: each value's outcome by its index in the submit, and how many spares the task has held so far. Never a value or a prefix. */
+export interface SpareAnswer {
+  readonly results: readonly ({ readonly index: number } & ValueOutcome)[];
+  readonly held_total: number;
 }
 
 export interface PasteView {
@@ -88,6 +100,8 @@ export interface PasteView {
   readonly verify_hints?: readonly string[];
   /** The hint stored with the key, preselected on a rotation. */
   readonly verify_hint?: string;
+  /** KBOX-69: an `add_spares` task takes up to this many values per submit; absent on a one-value task. */
+  readonly values_max?: number;
   readonly phrase: string;
   readonly digest_b64: string;
   readonly nonce_b64: string;
@@ -112,6 +126,11 @@ export interface Paste {
   pending(cookie: string | undefined): readonly { readonly paste_id: string; readonly title: string }[];
   /** For `POST /p/<id>`: the paste with its proof, and the verify hint the owner chose (KBOX-40; not covered by the proof). */
   submit(id: string, cookie: string | undefined, value: string, proof: ProofBytes, verifyHint?: string): Promise<{ readonly keyref: string }>;
+  /**
+   * KBOX-69, for `POST /p/<id>` on an `add_spares` task: the values (or `finished`) with their proof. The task stays pending unless it is
+   * finished or a held value filled the pool.
+   */
+  submitSpares(id: string, cookie: string | undefined, body: SpareSubmit, proof: ProofBytes): Promise<SpareAnswer>;
 }
 
 const rejected = (code: string): ApiError => new ApiError('rejected', code);
@@ -144,6 +163,26 @@ export function createPaste(deps: PasteDeps): Paste {
     return r;
   };
   const settle = (id: string, status: 'done' | 'failed'): void => void inTransaction(db, () => db.prepare('UPDATE paste_tasks SET status = ? WHERE paste_id = ?').run(status, id));
+  /** KBOX-12: the proof over this task's challenge, its nonce spent whatever follows; the approver who signed, else `forbidden`. */
+  const proven = (r: TaskRow, proof: ProofBytes): string => {
+    const digest = Uint8Array.from(Buffer.from(r.digest_hex, 'hex'));
+    const verdict = deps.approvers.check({ kind: 'decide', approvalId: r.paste_id, revision: r.revision }, (nonce) => pasteChallenge(r.paste_id, digest, nonce), proof);
+    if (!verdict.ok) throw new ApiError('forbidden', 'proof_refused');
+    return verdict.approverId;
+  };
+  /** KBOX-69: an `add_spares` task settles `done` with its one `approval.decided` event (the submit already recorded the approver's decision). */
+  const settleSpares = (id: string): void => {
+    settle(id, 'done');
+    deps.events.append('approval.decided', { approval_id: id, decision: 'approved' });
+    deps.events.append('approval.executed', { approval_id: id, result: 'done', reason_code: 'ok' });
+    deps.audit.append({ action: 'approval.executed', subject: id, at: now(), detail: { result: 'done', reason_code: 'ok' } });
+  };
+  /** KBOX-50: each spare submit's records: what it held and refused, under the keyref, and the approver's decision under the task. */
+  const recordSpares = (id: string, keyref: string, approverId: string, results: readonly ValueOutcome[]): void => {
+    const heldNow = results.filter((x) => x.outcome === 'held').length;
+    deps.audit.append({ action: 'spares.pasted', subject: keyref, at: now(), detail: { paste_id: id, held: heldNow, refused: results.length - heldNow } });
+    deps.audit.append({ action: 'approval.decided', subject: id, at: now(), actor: approverId, detail: { decision: 'approved' } });
+  };
 
   /** The task can no longer be settled by a paste (no retry can change that): it is settled failed with the names-only code, and the paste is refused. */
   const refuse = (id: string, error: ApiError, code: string): never => {
@@ -175,7 +214,7 @@ export function createPaste(deps: PasteDeps): Paste {
   const refuseUnverifiable = (id: string, verifier: Verifier | undefined): Verifier => verifier ?? refuse(id, rejected('no_verifier'), 'no_verifier');
 
   /** The class the task's key has (revision 8, kind check): the stored key's for a rotation, `classOfKey` over the action for a new key. */
-  const classOfTask = (action: PasteAction): KeyClass | undefined => {
+  const classOfTask = (action: OneValueAction): KeyClass | undefined => {
     if (action.kind === 'rotate_key') return deps.store.key(action.keyref)?.class;
     return classOfKey(keyConfigFor(deps.source, action.platform).classify, action.scope.items, locationOf(action), action.mark_admin === true ? 'admin' : undefined);
   };
@@ -199,18 +238,12 @@ export function createPaste(deps: PasteDeps): Paste {
     if (!matchesShape(shape, value)) throw rejected('bad_shape');
     if (kit.valueIsMaster !== undefined && target.klass !== undefined && kit.valueIsMaster(value) !== (target.klass === 'master')) throw rejected('wrong_kind');
     await refuseHeld(platform, value, target.rotating);
-    const bytes = Uint8Array.from(Buffer.from(value, 'utf8'));
-    const lent = makeLent('paste:1', () => Uint8Array.from(bytes));
-    // KBOX-58: a verifier that needs the master gets the one KBOX-57 chooses for the key, resolved now; none chosen, its own answer decides.
-    const chosen = verifier.needsMaster === true ? deps.source.master(platform, kind.at, kind.scopeItems) : undefined;
-    const asked = verifyTargetOf(verifier, { platform, at, ...(hint === undefined ? {} : { hint }) }, chosen?.ok === true ? chosen.value : undefined);
-    const verdict = await verifier.verify(lent, asked).catch((): 'unreachable' => 'unreachable');
-    bytes.fill(0);
+    const verdict = await askVerifier(deps.source, verifier, { platform, at, hint, kind }, value);
     if (verdict !== 'ok') throw rejected(verdict === 'rejected' ? 'verifier_rejected' : 'verifier_unreachable');
   }
 
   /** `chosen` is the hint this paste carried (stored with the key); a paste without one leaves the stored choice as it is. */
-  async function execute(action: PasteAction, bytes: Uint8Array, chosen: string | undefined): Promise<string> {
+  async function execute(action: OneValueAction, bytes: Uint8Array, chosen: string | undefined): Promise<string> {
     const verifyHint = chosen === undefined ? {} : { verifyHint: chosen };
     if (action.kind === 'rotate_key') {
       deps.orchestrator.start({ keyref: action.keyref, origin: 'paste', value: bytes, ...verifyHint });
@@ -265,21 +298,25 @@ export function createPaste(deps: PasteDeps): Paste {
       const requester = parseRequester(r.requester) ?? { kind: 'box' as const };
       const reason = r.reason_json === null ? undefined : (JSON.parse(r.reason_json) as Reason);
       const coverage = action.kind === 'rotate_key' ? deps.meta.coverageOf(action.keyref) : undefined;
-      const page = renderPage(action, { requester, ...(reason === undefined ? {} : { reason }), ...(coverage === undefined ? {} : { coverage }) });
+      const spares = action.kind === 'add_spares';
+      const sparesHeld = spares ? { sparesHeld: deps.spares.heldBy(action.keyref, id) } : {};
+      const page = renderPage(action, { requester, ...(reason === undefined ? {} : { reason }), ...(coverage === undefined ? {} : { coverage }), ...sparesHeld });
       const kit = kitOfTask(action);
       const link = kit?.keyPageUrl;
-      // KBOX-40, KBOX-58: a hint is a choice of the verifier's calls, so it is offered only where a verifier applies to the task's key.
-      const hints = verifierFor(kit, kindOf(action)) === undefined ? [] : (kit?.verifyHints ?? []);
+      // KBOX-40, KBOX-58: a hint is a choice of the verifier's calls, so it is offered only where a verifier applies to the task's key. A spare
+      // is checked with the key's stored hint, so its page offers none (KBOX-69).
+      const hints = spares || verifierFor(kit, kindOf(action)) === undefined ? [] : (kit?.verifyHints ?? []);
       const stored = action.kind === 'rotate_key' ? deps.store.keyInfo(action.keyref)?.verifyHint : undefined;
       const nonce = deps.approvers.nonce({ kind: 'decide', approvalId: id, revision: r.revision });
       return {
         paste_id: id,
         revision: r.revision,
         title: page.title,
-        lines: [...page.lines, PASTE_ASK, FIXED.pasteWhere],
+        lines: [...page.lines, ...(spares ? [] : [PASTE_ASK]), FIXED.pasteWhere],
         ...(link === undefined ? {} : { platform_link: link }),
         ...(hints.length === 0 ? {} : { verify_hints: hints }),
         ...(hints.length === 0 || stored === undefined ? {} : { verify_hint: stored }),
+        ...(spares ? { values_max: SPARES_PER_SUBMIT } : {}),
         phrase: deps.approvers.phraseOf(approverId) ?? '',
         digest_b64: Buffer.from(r.digest_hex, 'hex').toString('base64url'),
         nonce_b64: b64u(nonce),
@@ -289,7 +326,7 @@ export function createPaste(deps: PasteDeps): Paste {
 
     expireNaming(keyref) {
       const pending = db.prepare("SELECT * FROM paste_tasks WHERE status = 'pending'").all() as unknown as TaskRow[];
-      expire(pending.filter((r) => { const action = actionOf(r); return action.kind === 'rotate_key' && action.keyref === keyref; }));
+      expire(pending.filter((r) => { const action = actionOf(r); return action.kind !== 'add_key' && action.keyref === keyref; }));
     },
 
     hasPending(slot) {
@@ -315,10 +352,11 @@ export function createPaste(deps: PasteDeps): Paste {
     async submit(id, cookie, value, proof, verifyHint) {
       viewer(cookie);
       const r = pending(id);
-      const digest =Uint8Array.from(Buffer.from(r.digest_hex, 'hex'));
-      const verdict = deps.approvers.check({ kind: 'decide', approvalId: id, revision: r.revision }, (nonce) => pasteChallenge(id, digest, nonce), proof);
-      if (!verdict.ok) throw new ApiError('forbidden', 'proof_refused');
-      const action = actionOf(r);
+      const task = actionOf(r);
+      // KBOX-69: one value does not settle a spare task; refused before the proof spends its nonce.
+      if (task.kind === 'add_spares') throw new ApiError('bad_request');
+      const action: OneValueAction = task;
+      const approverId = proven(r, proof);
       const platform = platformOf(action);
       const kit = kitOfTask(action);
       // KBOX-40: a hint outside the entry's list is refused before anything is stored, and the task stays for the retry.
@@ -343,7 +381,7 @@ export function createPaste(deps: PasteDeps): Paste {
         // only once the action executed, so a failed execution never spends it.
         settle(id, 'done');
         deps.events.append('approval.decided', { approval_id: id, decision: 'approved' });
-        deps.audit.append({ action: 'approval.decided', subject: id, at: now(), actor: verdict.approverId, detail: { decision: 'approved' } });
+        deps.audit.append({ action: 'approval.decided', subject: id, at: now(), actor: approverId, detail: { decision: 'approved' } });
         deps.events.append('approval.executed', { approval_id: id, result: 'done', reason_code: 'ok' });
         deps.audit.append({ action: 'approval.executed', subject: id, at: now(), detail: { result: 'done', reason_code: 'ok' } });
         return { keyref };
@@ -355,6 +393,34 @@ export function createPaste(deps: PasteDeps): Paste {
       } finally {
         bytes.fill(0);
       }
+    },
+
+    async submitSpares(id, cookie, body, proof) {
+      viewer(cookie);
+      const r = pending(id);
+      const action = actionOf(r);
+      // Values settle only a spare task; refused before the proof spends its nonce.
+      if (action.kind !== 'add_spares') throw new ApiError('bad_request');
+      const { keyref } = action;
+      const approverId = proven(r, proof);
+      // KBOX-69: after the proof and before any value, the key gone or being deleted settles the task failed and stores nothing.
+      const whole = deps.spares.submitRefusal(keyref);
+      if (whole !== undefined) refuse(id, whole, whole.detail !== undefined && 'code' in whole.detail ? whole.detail.code : whole.code);
+      if ('finished' in body) {
+        deps.audit.append({ action: 'approval.decided', subject: id, at: now(), actor: approverId, detail: { decision: 'approved' } });
+        settleSpares(id);
+        return { results: [], held_total: deps.spares.heldBy(keyref, id) };
+      }
+      const results: ({ readonly index: number } & ValueOutcome)[] = [];
+      try {
+        for (const [index, value] of body.values.entries()) results.push({ index, ...(await deps.spares.check(keyref, id, value, body.values.slice(0, index))) });
+      } finally {
+        // What the submit did is recorded even when a step failure ends it early; the failure itself still propagates.
+        if (results.length > 0) recordSpares(id, keyref, approverId, results);
+      }
+      // A submit that holds a value leaves the task pending (the owner may paste more) until the pool is full; one that holds none changes nothing.
+      if (results.some((x) => x.outcome === 'held') && deps.spares.inPool(keyref) >= POOL_MAX) settleSpares(id);
+      return { results, held_total: deps.spares.heldBy(keyref, id) };
     },
   };
 }
@@ -368,9 +434,20 @@ interface PasteBody {
   readonly verifyHint?: string;
 }
 
+/** KBOX-69: `{values: string[1..SPARES_PER_SUBMIT], proof}` or `{finished: true, proof}`, closed; no verify hint (the key's stored one is used). */
+interface SpareBody {
+  readonly submit: SpareSubmit;
+  readonly proof: ProofBytes;
+}
+
+/** The two bodies of `POST /p/<id>`: one value (KBOX-12) or a spare submit (KBOX-69). Which one the task takes is the flow's question. */
+type PostBody = ({ readonly kind: 'one' } & PasteBody) | ({ readonly kind: 'spares' } & SpareBody);
+
+const isMembers = (raw: unknown): raw is Record<string, unknown> => typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+
 function parsePasteBody(raw: unknown): Parsed<PasteBody> {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { ok: false };
-  const members = raw as Record<string, unknown>;
+  if (!isMembers(raw)) return { ok: false };
+  const members = raw;
   const keys = Object.keys(members);
   const value = members['value'];
   const hint = members['verify_hint'];
@@ -381,6 +458,31 @@ function parsePasteBody(raw: unknown): Parsed<PasteBody> {
   return proof.ok ? { ok: true, value: { value, proof: proof.value, ...(typeof hint === 'string' ? { verifyHint: hint } : {}) } } : { ok: false };
 }
 
+function parseSpareBody(raw: Record<string, unknown>): Parsed<SpareBody> {
+  const keys = Object.keys(raw);
+  if (keys.length !== 2 || !keys.includes('proof')) return { ok: false };
+  const proof = parseProof(raw['proof']);
+  if (!proof.ok) return { ok: false };
+  if (raw['finished'] === true) return { ok: true, value: { submit: { finished: true }, proof: proof.value } };
+  const values = raw['values'];
+  const fits = Array.isArray(values) && values.length >= 1 && values.length <= SPARES_PER_SUBMIT && values.every((v) => typeof v === 'string' && v.length <= VALUE_LIMIT);
+  return fits ? { ok: true, value: { submit: { values: values as string[] }, proof: proof.value } } : { ok: false };
+}
+
+function parsePostBody(raw: unknown): Parsed<PostBody> {
+  if (!isMembers(raw)) return { ok: false };
+  if (Object.hasOwn(raw, 'values') || Object.hasOwn(raw, 'finished')) {
+    const spares = parseSpareBody(raw);
+    return spares.ok ? { ok: true, value: { kind: 'spares', ...spares.value } } : spares;
+  }
+  const one = parsePasteBody(raw);
+  return one.ok ? { ok: true, value: { kind: 'one', ...one.value } } : one;
+}
+
+/** KBOX-69: 200 with the results when the submit held a value; else 422 `rejected` carrying the same results (the fields are kept). */
+const spareReply = (answer: SpareAnswer, submit: SpareSubmit): { readonly status: number; readonly json: unknown } =>
+  'values' in submit && !answer.results.some((x) => x.outcome === 'held') ? { status: 422, json: { ...errorBody('rejected'), results: answer.results } } : { status: 200, json: answer };
+
 export function pasteRoutes(paste: Paste): Route[] {
   return [
     route({ method: 'GET', path: '/p/:id', surface: 'phone', handle: ({ params, cookie }) => ({ json: paste.view(params['id'] ?? '', cookie) }) }),
@@ -389,8 +491,12 @@ export function pasteRoutes(paste: Paste): Route[] {
       method: 'POST',
       path: '/p/:id',
       surface: 'phone',
-      parse: parsePasteBody,
-      handle: async ({ params, cookie, body }) => ({ status: 201, json: { status: 'stored', ...(await paste.submit(params['id'] ?? '', cookie, body.value, body.proof, body.verifyHint)) } }),
+      parse: parsePostBody,
+      handle: async ({ params, cookie, body }) => {
+        const id = params['id'] ?? '';
+        if (body.kind === 'spares') return spareReply(await paste.submitSpares(id, cookie, body.submit, body.proof), body.submit);
+        return { status: 201, json: { status: 'stored', ...(await paste.submit(id, cookie, body.value, body.proof, body.verifyHint)) } };
+      },
     }),
     route({ method: 'GET', path: '/paste.html', surface: 'phone', handle: () => file('paste.html', 'text/html; charset=utf-8') }),
     route({ method: 'GET', path: '/paste.js', surface: 'phone', handle: () => file('paste.js', 'text/javascript; charset=utf-8') }),
