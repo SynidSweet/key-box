@@ -8,14 +8,15 @@ import type { SpareControl, SpareStatusOutcome } from '../src/ports/issuer.ts';
 import type { Lent } from '../src/ports/types.ts';
 import { AUDIT_SCHEMAS } from '../src/pure/schemas.ts';
 import { createAnthropicEntry } from '../src/platforms/anthropic/index.ts';
+import { ANTHROPIC_ADMIN_PREFIX } from '../src/platforms/anthropic/shape.ts';
 import { checkRegistry } from '../src/pure/profile.ts';
 import { createStripeEntry } from '../src/platforms/stripe/index.ts';
 import { spareControlContract } from './contracts/spare-control.contract.ts';
 import { FakeSpareControl, fakeKeysAdminApi } from './fakes/anthropic-keys-admin.ts';
 import { adapterHttpTo, lent } from './kit/index.ts';
 
-const MASTER = 'sk-ant-admin01-kbox-test-master-aaaaaaaaaaaaaaaaaaaaaaaa';
-const OTHER = 'sk-ant-admin01-kbox-test-other--bbbbbbbbbbbbbbbbbbbbbbbb';
+const MASTER = `${ANTHROPIC_ADMIN_PREFIX}${'k'.repeat(30)}-master`;
+const OTHER = `${ANTHROPIC_ADMIN_PREFIX}${'k'.repeat(30)}-other`;
 const master = lent(Buffer.from(MASTER), 'test:master');
 const ID = 'apikey_spare0001';
 
