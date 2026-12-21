@@ -7,8 +7,8 @@ import type { TestContext } from 'node:test';
 import type { KeyRow } from '../src/ports/meta.ts';
 import type { BoxMadeKey } from '../src/ports/platform.ts';
 import type { KeyClass, KeyShape, Scope } from '../src/ports/types.ts';
-import { ACTION_KINDS } from '../src/pure/actions.ts';
-import type { Action, ActionKind } from '../src/pure/actions.ts';
+import { ACTION_KINDS, PASTE_ONLY_KINDS } from '../src/pure/actions.ts';
+import type { Action, ActionKind, ApprovalKind } from '../src/pure/actions.ts';
 import { ApiError } from '../src/pure/errors.ts';
 import { openApproveCore } from '../src/shell/approve-core.ts';
 import type { ExecuteResult, Executor, StoredApproval } from '../src/shell/approvals.ts';
@@ -314,8 +314,11 @@ test('KBOX-60 KBOX-33 after a demote to ordinary the share file no longer lists 
 
 // ------------------------------------------------------------------------------------------------------ F3
 
-/** One valid action of each kind, each on its own key so no two share a slot. */
-const FIXTURES: Readonly<Record<ActionKind, Action>> = {
+/** The kinds a proposal can have: every kind but the paste-only ones (KBOX-69's add_spares is only ever a paste task, never an approvals row). */
+const APPROVAL_KINDS: readonly ApprovalKind[] = ACTION_KINDS.filter((kind): kind is ApprovalKind => !(PASTE_ONLY_KINDS as readonly ActionKind[]).includes(kind));
+
+/** One valid action of each kind a proposal can have, each on its own key so no two share a slot. */
+const FIXTURES: Readonly<Record<ApprovalKind, Action>> = {
   add_key: { kind: 'add_key', platform: 'fake', name: 'A_KEY', projects: ['shop'], scope: { items: ['admin'] } },
   delete_key: { kind: 'delete_key', keyref: 'fake/shop/K1' },
   rotate_key: { kind: 'rotate_key', keyref: 'fake/shop/K2' },
@@ -380,12 +383,12 @@ test('KBOX-60 F3 a crash after the approval committed (the executor died): at th
 const RESUME_THEMSELVES: readonly ActionKind[] = ['install_update', 'rotate_key', 'add_key', 'delete_key'];
 
 test('KBOX-60 F3 KBOX-62 every kind except install_update, rotate_key, add_key and delete_key is interrupted; those four are left waiting for their own settle; no executor runs', async (t) => {
-  assert.deepEqual(Object.keys(FIXTURES).sort(), [...ACTION_KINDS].sort(), 'the table covers every kind');
+  assert.deepEqual(Object.keys(FIXTURES).sort(), [...APPROVAL_KINDS].sort(), 'the table covers every kind a proposal can have');
   const w = await approveWorld(t);
   const second = await w.addApprover();
-  const fixtures: Readonly<Record<ActionKind, Action>> = { ...FIXTURES, approver_remove: { kind: 'approver_remove', approver_id: second.approverId } };
+  const fixtures: Readonly<Record<ApprovalKind, Action>> = { ...FIXTURES, approver_remove: { kind: 'approver_remove', approver_id: second.approverId } };
   const ids = new Map<ActionKind, string>();
-  for (const kind of ACTION_KINDS) {
+  for (const kind of APPROVAL_KINDS) {
     const proposed = w.propose(fixtures[kind], kind === 'enrol' ? 'enrol:198.51.100.7' : 'ctl-1');
     ids.set(kind, proposed.approval_id);
     // The state a crash leaves: decided, executor entered, no result recorded.
@@ -396,7 +399,7 @@ test('KBOX-60 F3 KBOX-62 every kind except install_update, rotate_key, add_key a
   const restarted = reopened(w, Object.fromEntries(ACTION_KINDS.map(spy)));
   assert.deepEqual(ran, []);
   const interrupted = new Set(w.parts.events.after(0).filter((e) => e.kind === 'approval.executed' && e.data['reason_code'] === 'interrupted').map((e) => e.data['approval_id']));
-  for (const kind of ACTION_KINDS) {
+  for (const kind of APPROVAL_KINDS) {
     assert.equal(interrupted.has(ids.get(kind)), !RESUME_THEMSELVES.includes(kind), kind);
   }
   assert.deepEqual(
@@ -404,7 +407,7 @@ test('KBOX-60 F3 KBOX-62 every kind except install_update, rotate_key, add_key a
     RESUME_THEMSELVES.map((kind) => ids.get(kind)).sort(),
     'the four that resume themselves still wait',
   );
-  assert.equal(notices(w).length, ACTION_KINDS.length - RESUME_THEMSELVES.length, 'one notice per interrupted row');
+  assert.equal(notices(w).length, APPROVAL_KINDS.length - RESUME_THEMSELVES.length, 'one notice per interrupted row');
 });
 
 test('KBOX-60 F3 a row decided but never executed is not touched while it is pending or already has a result', async (t) => {

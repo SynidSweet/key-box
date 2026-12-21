@@ -17,6 +17,14 @@ const TABLE: readonly [fixture: Record<string, unknown>, title: string, sentence
   [{ kind: 'add_key', platform: 'openai', name: 'OPENAI_API_KEY', projects: ['shop', 'blog'], scope: { items: ['model.request'] } }, 'Add a key on openai: OPENAI_API_KEY', ['Add the openai key OPENAI_API_KEY for shop, blog.', 'Scope: model.request.']],
   [{ kind: 'delete_key', keyref: 'openai-admin' }, 'Delete the key openai-admin', ['Delete the key openai-admin at its platform.']],
   [{ kind: 'rotate_key', keyref: 'openai-admin' }, 'Change the key openai-admin', ['Change the key openai-admin for a new one.']],
+  [
+    { kind: 'add_spares', keyref: 'anthropic/shop/APP_KEY' },
+    'Spare keys for anthropic/shop/APP_KEY',
+    [
+      'Make each spare at anthropic the way you made this key, then paste them here. The box keeps them and uses one each time this key is replaced.',
+      'In the Console give each spare no expiry, the same workspace as this key, and a name that does not start with kbox_.',
+    ],
+  ],
   [{ kind: 'grant', keyref: 'openai-admin', machine: 'ws-1' }, 'Let ws-1 use openai-admin', ['Let the machine ws-1 use the key openai-admin.']],
   [{ kind: 'revoke_grant', keyref: 'openai-admin', machine: 'ws-1' }, 'Stop ws-1 using openai-admin', ['Stop the machine ws-1 from using the key openai-admin.']],
   [{ kind: 'add_destination', keyref: 'stripe', destination: { kind: 'vercel_env', target: 'prj_1', environments: ['production'] } }, 'Add a place for stripe', ['Put the key stripe into the Vercel environment variable prj_1 (production).']],
