@@ -8,6 +8,11 @@ export const POOL_MAX = 10;
 export const SPARES_PER_SUBMIT = 10;
 /** A spare must outlive the key's grace by this much to be worth taking (KBOX-71). */
 export const SPARE_MARGIN_MS = 2 * 24 * 60 * 60 * 1000;
+/** KBOX-71: a run that has made this many spares dead takes no further one (`spares_failing`). */
+export const SPARE_DEATHS_PER_RUN = 2;
+/** KBOX-71 (e): a spare switched on in this step that the verifier rejects is asked again up to this many times, this far apart. */
+export const ACTIVATION_SETTLE_TRIES = 3;
+export const ACTIVATION_SETTLE_MS = 10_000;
 
 export const SPARE_STATUSES = ['held', 'settling', 'claimed', 'taken', 'dead', 'proven'] as const;
 export type SpareStatus = (typeof SPARE_STATUSES)[number];
@@ -18,6 +23,8 @@ export type DeadCode = (typeof DEAD_CODES)[number];
 
 /** The spare statuses that count toward `POOL_MAX`. */
 export const IN_POOL: readonly SpareStatus[] = ['held', 'settling', 'claimed'];
+/** KBOX-71: the deaths a take causes in (c), (d) and (e); the ones `SPARE_DEATHS_PER_RUN` counts. */
+export const TAKE_DEATHS: readonly DeadCode[] = ['absent', 'refused', 'duplicate', 'verifier_rejected'];
 
 /** The vault ref of a key's spares; the generation slot is the spare's `seq`. The one place it is composed. */
 export const spareRef = (keyref: string): string => `${SPARES_ROOT}/${keyref}`;

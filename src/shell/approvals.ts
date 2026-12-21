@@ -54,7 +54,7 @@ export interface ApprovalsDeps {
   /** What an install_update changes against the running release, for its page (KBOX-6); the update unit counts it. */
   readonly updateChanges?: (action: Extract<Action, { readonly kind: 'install_update' }>) => UpdateChanges | undefined;
   /** What a page needs of the box's state that the action does not say (KBOX-60: where a demote lands, whether apps hold a key). */
-  readonly pageFacts?: (action: Action) => Pick<PageContext, 'fallsTo' | 'runtimeDestination' | 'deletion'>;
+  readonly pageFacts?: (action: Action) => Pick<PageContext, 'fallsTo' | 'runtimeDestination' | 'deletion' | 'sparesUsable'>;
 }
 
 export interface Proposed {
@@ -255,7 +255,7 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
   };
 
   /** The facts a page shows beside the stored action: the new phone's fingerprint, an update's changes. */
-  const pageFacts = (action: Action): Pick<PageContext, 'fingerprint' | 'update' | 'fallsTo' | 'runtimeDestination' | 'deletion'> => {
+  const pageFacts = (action: Action): Pick<PageContext, 'fingerprint' | 'update' | 'fallsTo' | 'runtimeDestination' | 'deletion' | 'sparesUsable'> => {
     if (action.kind === 'approver_add') return { fingerprint: deps.approvers.fingerprint(action) };
     const update = action.kind === 'install_update' ? deps.updateChanges?.(action) : undefined;
     return update === undefined ? (deps.pageFacts?.(action) ?? {}) : { update };

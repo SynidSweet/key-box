@@ -4,7 +4,8 @@ import type { Audit, AuditEvent } from '../ports/audit.ts';
 import type { Clock, Scheduler } from '../ports/clock.ts';
 import type { Push } from '../ports/push.ts';
 import type { Random } from '../ports/random.ts';
-import type { ActionKind } from '../pure/actions.ts';
+import type { Action, ActionKind } from '../pure/actions.ts';
+import type { PageContext } from '../pure/words.ts';
 import { ApiError } from '../pure/errors.ts';
 import { dueDates } from '../pure/scheduler.ts';
 import { slotOf } from '../pure/slots.ts';
@@ -34,8 +35,9 @@ import { createSpareStore } from './spare-store.ts';
 import type { SpareStore } from './spare-store.ts';
 import { createRotationStore } from './rotation-store.ts';
 import type { KeyHead, RotationStore } from './rotation-store.ts';
-import { createsByPaste, isPasteSource as pasteSource, kitFor, overlapOf, proposalRefusal, rotatesByPaste as pasteRotation } from './rotation-ports.ts';
-import type { RotationRefusal } from './rotation-ports.ts';
+import { createsByPaste, isPasteSource as pasteSource, kitFor, overlapOf, proposalRefusal, rotationSourceOf, usableSpares } from './rotation-ports.ts';
+import type { RotationRefusal, RotationSource } from './rotation-ports.ts';
+import { createSpareTaker } from './spare-take.ts';
 import type { PlatformSource, Point } from './rotation-ports.ts';
 
 const HOUR_MS = 3600_000;
@@ -82,6 +84,8 @@ export interface Rotation {
   readonly paste: Paste;
   /** KBOX-62: the deletion's check, executor, page facts and start-up settle (its executor is also in `executors`). */
   readonly deletion: KeyDelete;
+  /** KBOX-71: what a `rotate_key` approval page says of the key's spares: how many are usable when the rotation takes one. */
+  pageFacts(action: Action): Pick<PageContext, 'sparesUsable'>;
   readonly routes: readonly Route[];
   /** Executors for `openApproveCore`: an approved `rotate_key` or `add_key`. */
   readonly executors: Partial<Readonly<Record<ActionKind, Executor>>>;
@@ -114,7 +118,9 @@ export function openRotation(deps: RotationDeps): Rotation {
     paste.expireNaming(keyref);
   };
   const deletionDriver = createDeletionDriver({ store, ledgers, spares, source: deps.source, vault: parts.vault, audit: deps.audit, events: parts.events, push: deps.push, clock: deps.clock, approvals: deps.approvalRecords, expireNaming });
-  const orchestrator = createOrchestrator({ ...deps.source, store, meta: parts.meta, vault: parts.vault, clock: deps.clock, scheduler: deps.scheduler, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, deletion: deletionDriver, ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }), ...(deps.federation === undefined ? {} : { federation: deps.federation }) });
+  // KBOX-71: step 3 of a run of origin `spare`, over the same meta.db, vault and platform source as the orchestrator.
+  const taker = createSpareTaker({ ...deps.source, store, spares, vault: parts.vault, clock: deps.clock, scheduler: deps.scheduler, audit: deps.audit, events: parts.events });
+  const orchestrator = createOrchestrator({ ...deps.source, store, meta: parts.meta, vault: parts.vault, clock: deps.clock, scheduler: deps.scheduler, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, deletion: deletionDriver, spares: taker, ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }), ...(deps.federation === undefined ? {} : { federation: deps.federation }) });
   const reconciler = createReconciler({ ...deps.source, store, audit: deps.audit, events: parts.events, clock: deps.clock, orchestrator });
   const watch = createProofWatch({ ...deps.source, store, ledgers, vault: parts.vault, audit: deps.audit, clock: deps.clock, scheduler: deps.scheduler });
   /** KBOX-69, KBOX-62: the key has an open deletion or a pending `delete_key`, so no spare may join it. */
@@ -122,18 +128,22 @@ export function openRotation(deps: RotationDeps): Rotation {
     ledgers.isOpen(keyref) || deps.approvalRecords.pending('delete_key').some((a) => a.action.kind === 'delete_key' && a.action.keyref === keyref);
   const journal = deps.journal === undefined ? {} : { journal: deps.journal };
   const sparePaste = createSparePaste({ store, spares, vault: parts.vault, source: deps.source, clock: deps.clock, deleting, ...journal });
-  const paste = createPaste({ db: parts.db, approvers: deps.approvers, clock: deps.clock, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, meta: parts.meta, source: deps.source, orchestrator, store, vault: parts.vault, spares: sparePaste, ...journal });
+  const paste = createPaste({ db: parts.db, approvers: deps.approvers, clock: deps.clock, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, meta: parts.meta, source: deps.source, orchestrator, store, vault: parts.vault, spares: sparePaste, pool: spares, ...journal });
   const deletion = createKeyDelete({ store, ledgers, spares, source: deps.source, vault: parts.vault, meta: parts.meta, approvals: deps.approvalRecords, expireNaming, orchestrator, audit: deps.audit, clock: deps.clock, random: deps.random, ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }) });
   const delivery = { store, vault: parts.vault, audit: deps.audit, events: parts.events, clock: deps.clock };
   const routes = [
-    ...keyRoutes({ store, meta: parts.meta, orchestrator, approvals: deps.approvals, paste, spares: sparePaste, source: deps.source, random: deps.random }),
+    ...keyRoutes({ store, meta: parts.meta, orchestrator, approvals: deps.approvals, paste, spares: sparePaste, pool: spares, source: deps.source, random: deps.random, clock: deps.clock }),
     ...deliveryRoutes(delivery),
     ...pasteRoutes(paste),
   ];
   /** KBOX-34: this stored key's next value is made on the phone (asked of its own kit, KBOX-55). */
   const isPasteSource = (key: Pick<KeyHead, 'platform' | 'keyref'>): boolean => pasteSource(deps.source, key);
-  /** KBOX-34: this stored key's next value comes by paste (a paste-source platform, or a master whose issuer is not selfRotate). */
-  const rotatesByPaste = (key: Pick<KeyHead, 'platform' | 'keyref' | 'class'>): boolean => pasteRotation(deps.source, key);
+  /** KBOX-71: where this stored key's next value comes from now: its issuer (a run), a paste, or its next spare. */
+  const sourceOf = (key: KeyHead): RotationSource => rotationSourceOf(deps.source, spares, key, deps.clock.now());
+  const pageFacts: Rotation['pageFacts'] = (action) => {
+    const head = action.kind === 'rotate_key' ? store.key(action.keyref) : undefined;
+    return head === undefined || sourceOf(head) !== 'spare' ? {} : { sparesUsable: usableSpares(spares, head, deps.clock.now()) };
+  };
 
   const executors: Rotation['executors'] = {
     delete_key: deletion.executor,
@@ -154,13 +164,16 @@ export function openRotation(deps: RotationDeps): Rotation {
       if (action.kind !== 'rotate_key') return Promise.resolve({ result: 'failed', reason: 'wrong_kind' });
       const head = store.key(action.keyref);
       if (head === undefined) return Promise.resolve({ result: 'failed', reason: 'unknown_key' });
-      // A paste-source key is rotated by the paste, which is its approval (KBOX-12); an approval alone has no new value to store.
-      if (rotatesByPaste(head)) return Promise.resolve({ result: 'failed', reason: 'paste_required' });
+      // A paste-source key is rotated by the paste, which is its approval (KBOX-12); an approval alone has no new value to store. One with a
+      // usable spare is rotated by this approval, taking the spare (KBOX-71); a source that became `paste` meanwhile answers as a paste key.
+      const by = sourceOf(head);
+      if (by === 'paste') return Promise.resolve({ result: 'failed', reason: 'paste_required' });
       try {
-        orchestrator.start({ keyref: action.keyref, origin: 'approval' });
+        orchestrator.start({ keyref: action.keyref, origin: by === 'spare' ? 'spare' : 'approval' });
         return Promise.resolve({ result: 'done' });
       } catch (error) {
         if (error instanceof ApiError && error.code === 'conflict') return Promise.resolve({ result: 'failed', reason: 'run_exists' });
+        if (error instanceof ApiError && error.detail !== undefined && 'code' in error.detail && error.detail.code === 'pool_empty') return Promise.resolve({ result: 'failed', reason: 'pool_empty' });
         throw error;
       }
     },
@@ -169,7 +182,8 @@ export function openRotation(deps: RotationDeps): Rotation {
   const openRequest = (key: KeyHead): void => {
     const { keyref } = key;
     const action: RotateKey = { kind: 'rotate_key', keyref };
-    if (rotatesByPaste(key)) {
+    // KBOX-71: a key with a usable spare is asked one approval (the pool removes the paste, not the tap).
+    if (sourceOf(key) === 'paste') {
       paste.open({ action, requester: { kind: 'box' } });
       store.setStatus(keyref, 'awaiting_paste');
     } else {
@@ -191,14 +205,16 @@ export function openRotation(deps: RotationDeps): Rotation {
   };
   const faultOf = (subject: string, code: ScheduleFault): AuditEvent => ({ action: 'rotation.drive_failed', subject, at: deps.clock.now(), detail: { run_id: PART_OF[code], code } });
 
-  /** KBOX-52: whether the scheduler's last request for this slot was refused or expired and its wait still runs. A manual rotation never asks this. */
-  const requestWaits = (slot: string, key: KeyHead, now: number): boolean => {
-    if (rotatesByPaste(key)) {
-      const expired = paste.lastExpiredAt(slot);
-      return expired !== undefined && now - expired < AFTER_EXPIRY_MS;
-    }
+  /**
+   * KBOX-52 as amended by KBOX-71: whether a wait after the scheduler's last request for this slot still runs, whatever the key's source now
+   * (spares can run out after a refused approval): the latest box approval ended `denied` less than 7 days ago or `expired` less than 24 h
+   * ago, or the latest box paste task expired less than 24 h ago. A manual rotation never asks this.
+   */
+  const requestWaits = (slot: string, now: number): boolean => {
     const ended = lastBoxRequestEnd(parts.db, slot);
-    return ended !== undefined && now - ended.at < (ended.outcome === 'denied' ? AFTER_REFUSAL_MS : AFTER_EXPIRY_MS);
+    const approvalWaits = ended !== undefined && now - ended.at < (ended.outcome === 'denied' ? AFTER_REFUSAL_MS : AFTER_EXPIRY_MS);
+    const expired = paste.lastExpiredAt(slot);
+    return approvalWaits || (expired !== undefined && now - expired < AFTER_EXPIRY_MS);
   };
 
   /** The key and code pairs this process already skipped (KBOX-57: one notice and one audit row per key and code while core runs). */
@@ -228,13 +244,13 @@ export function openRotation(deps: RotationDeps): Rotation {
     const last = store.runs().filter((r) => r.keyref === key.keyref).at(-1);
     // KBOX-52: no sooner than 24 hours after the failure itself (the schema refuses a failed run without its failure time).
     if (last?.state === 'failed' && now - (last.failedAt ?? last.openedAt) < AFTER_FAILURE_MS) return;
-    if (key.class !== 'ordinary' && requestWaits(slot, key, now)) return;
+    if (key.class !== 'ordinary' && requestWaits(slot, now)) return;
     // KBOX-34: an ordinary key on a paste-source platform has no issuer; the box holds no such key and never runs it as an api run.
     if (key.class === 'ordinary' && isPasteSource(key)) return;
     // KBOX-57, KBOX-58: a stored location the entry now refuses, no master (or two) where a run makes the key, or no verifier that applies to it
     // where a paste would, is skipped: recorded once per key and code; nothing is rewritten.
     const info = store.keyInfo(key.keyref);
-    const placed = proposalRefusal(deps.source, key, info);
+    const placed = proposalRefusal(deps.source, key, info, { spares, now });
     if (placed !== 'ok') {
       refusedOnce(key.keyref, placed);
       return;
@@ -245,6 +261,9 @@ export function openRotation(deps: RotationDeps): Rotation {
 
   const tick = (): void => {
     scheduled('tick', 'tick_failed', () => deps.approvals.sweep());
+    // KBOX-71, KBOX-73 the tick's sweep, each part in its own guard: spares left claimed by ended runs, then the files of settled taken spares.
+    scheduled('tick', 'tick_failed', () => taker.releaseEnded());
+    scheduled('tick', 'tick_failed', () => taker.cleanTaken());
     scheduled('tick', 'tick_failed', () => {
       const now = deps.clock.now();
       const waiting = new Set(parts.meta.snapshot().approvals.map((a) => a.slot));
@@ -279,6 +298,7 @@ export function openRotation(deps: RotationDeps): Rotation {
     watch,
     paste,
     deletion,
+    pageFacts,
     routes,
     executors,
     tick,

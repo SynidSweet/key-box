@@ -16,7 +16,7 @@ import { ApiError, errorBody } from '../pure/errors.ts';
 import { shapeOfKey } from '../pure/platform-shape.ts';
 import { decideSlot, parseRequester, requesterText, slotOf } from '../pure/slots.ts';
 import type { Requester } from '../pure/slots.ts';
-import { FIXED, renderPage, titleOf } from '../pure/words.ts';
+import { FIXED, renderPage, titleOf, useSpareLine } from '../pure/words.ts';
 import type { Reason } from '../pure/words.ts';
 import type { Parsed } from '../pure/schemas.ts';
 import { POOL_MAX, SPARES_PER_SUBMIT } from '../pure/spares.ts';
@@ -36,8 +36,8 @@ import type { OneValueAction, PasteAction } from './new-key.ts';
 import { PASTE_FLOOR_BYTES, askVerifier } from './paste-checks.ts';
 import type { SparePaste, ValueOutcome } from './spare-paste.ts';
 import type { Orchestrator } from './orchestrator.ts';
-import { kindOfStored, kitFor, storedPlacement, verifierFor } from './rotation-ports.ts';
-import type { PlatformKit, PlatformSource } from './rotation-ports.ts';
+import { kindOfStored, kitFor, rotationSourceOf, storedPlacement, usableSpares, verifierFor } from './rotation-ports.ts';
+import type { PlatformKit, PlatformSource, SparePool } from './rotation-ports.ts';
 
 export const PASTE_TTL_MS = 14 * 24 * 3600_000;
 const VALUE_LIMIT = 4096;
@@ -78,6 +78,8 @@ export interface PasteDeps {
   readonly journal?: (code: string) => void;
   /** KBOX-69: the checks of a spare submit, value by value. */
   readonly spares: SparePaste;
+  /** KBOX-71: the keys' spares: a pending rotate_key task offers a usable one in place of the paste. */
+  readonly pool: SparePool;
 }
 
 /** KBOX-69: one spare submit's values, or the owner's `finished`. */
@@ -102,6 +104,8 @@ export interface PasteView {
   readonly verify_hint?: string;
   /** KBOX-69: an `add_spares` task takes up to this many values per submit; absent on a one-value task. */
   readonly values_max?: number;
+  /** KBOX-71: a rotate_key task whose key now holds usable spares: how many; the page may then submit `{use_spare: true}`. Absent: none. */
+  readonly spares_usable?: number;
   readonly phrase: string;
   readonly digest_b64: string;
   readonly nonce_b64: string;
@@ -131,6 +135,11 @@ export interface Paste {
    * finished or a held value filled the pool.
    */
   submitSpares(id: string, cookie: string | undefined, body: SpareSubmit, proof: ProofBytes): Promise<SpareAnswer>;
+  /**
+   * KBOX-71, for `POST /p/<id>` on a rotate_key task: `{use_spare: true}` with its proof, the same challenge over the same action, is the
+   * approval; the task settles by starting a run of origin `spare`. No usable spare by now: `rejected` `pool_empty` and the task stays pending.
+   */
+  useSpare(id: string, cookie: string | undefined, proof: ProofBytes): Promise<{ readonly keyref: string }>;
 }
 
 const rejected = (code: string): ApiError => new ApiError('rejected', code);
@@ -247,6 +256,29 @@ export function createPaste(deps: PasteDeps): Paste {
     if (verdict !== 'ok') throw rejected(verdict === 'rejected' ? 'verifier_rejected' : 'verifier_unreachable');
   }
 
+  /** KBOX-71: how many usable spares a rotate_key task's key holds while its source is `spare`; 0 for any other task. */
+  const sparesFor = (action: PasteAction): number => {
+    const head = action.kind === 'rotate_key' ? deps.store.key(action.keyref) : undefined;
+    return head === undefined || rotationSourceOf(deps.source, deps.pool, head, now()) !== 'spare' ? 0 : usableSpares(deps.pool, head, now());
+  };
+
+  /**
+   * The paste with its assertion is the approval of this one action (decided here): it is recorded like any approval, and settled only once
+   * the action executed, so a failed execution never spends it.
+   */
+  const approved = (id: string, approverId: string): void => {
+    settle(id, 'done');
+    deps.events.append('approval.decided', { approval_id: id, decision: 'approved' });
+    deps.audit.append({ action: 'approval.decided', subject: id, at: now(), actor: approverId, detail: { decision: 'approved' } });
+    deps.events.append('approval.executed', { approval_id: id, result: 'done', reason_code: 'ok' });
+    deps.audit.append({ action: 'approval.executed', subject: id, at: now(), detail: { result: 'done', reason_code: 'ok' } });
+  };
+  /** The task stays pending for a retry (a fresh page gives a fresh nonce); the attempt is audited by its names-only reason. */
+  const notExecuted = (id: string, error: unknown): void => {
+    const code = error instanceof ApiError ? namesOf(error) : 'failed';
+    deps.audit.append({ action: 'approval.executed', subject: id, at: now(), detail: { result: 'failed', reason_code: code } });
+  };
+
   /** `chosen` is the hint this paste carried (stored with the key); a paste without one leaves the stored choice as it is. */
   async function execute(action: OneValueAction, bytes: Uint8Array, chosen: string | undefined): Promise<string> {
     const verifyHint = chosen === undefined ? {} : { verifyHint: chosen };
@@ -313,15 +345,18 @@ export function createPaste(deps: PasteDeps): Paste {
       const hints = spares || verifierFor(kit, kindOf(action)) === undefined ? [] : (kit?.verifyHints ?? []);
       const stored = action.kind === 'rotate_key' ? deps.store.keyInfo(action.keyref)?.verifyHint : undefined;
       const nonce = deps.approvers.nonce({ kind: 'decide', approvalId: id, revision: r.revision });
+      // KBOX-71: spares pasted while the task waited can stand in for the paste.
+      const usable = sparesFor(action);
       return {
         paste_id: id,
         revision: r.revision,
         title: page.title,
-        lines: [...page.lines, ...(spares ? [] : [PASTE_ASK]), FIXED.pasteWhere],
+        lines: [...page.lines, ...(spares ? [] : [PASTE_ASK]), ...(usable === 0 ? [] : [useSpareLine(usable)]), FIXED.pasteWhere],
         ...(link === undefined ? {} : { platform_link: link }),
         ...(hints.length === 0 ? {} : { verify_hints: hints }),
         ...(hints.length === 0 || stored === undefined ? {} : { verify_hint: stored }),
         ...(spares ? { values_max: SPARES_PER_SUBMIT } : {}),
+        ...(usable === 0 ? {} : { spares_usable: usable }),
         phrase: deps.approvers.phraseOf(approverId) ?? '',
         digest_b64: Buffer.from(r.digest_hex, 'hex').toString('base64url'),
         nonce_b64: b64u(nonce),
@@ -382,22 +417,34 @@ export function createPaste(deps: PasteDeps): Paste {
       const bytes = Uint8Array.from(Buffer.from(value, 'utf8'));
       try {
         const keyref = await execute(action, bytes, verifyHint);
-        // The paste with its assertion is the approval of this one action (decided here): it is recorded like any approval, and settled
-        // only once the action executed, so a failed execution never spends it.
-        settle(id, 'done');
-        deps.events.append('approval.decided', { approval_id: id, decision: 'approved' });
-        deps.audit.append({ action: 'approval.decided', subject: id, at: now(), actor: approverId, detail: { decision: 'approved' } });
-        deps.events.append('approval.executed', { approval_id: id, result: 'done', reason_code: 'ok' });
-        deps.audit.append({ action: 'approval.executed', subject: id, at: now(), detail: { result: 'done', reason_code: 'ok' } });
+        approved(id, approverId);
         return { keyref };
       } catch (error) {
-        // The task stays pending for a retry (a fresh page gives a fresh nonce); the attempt is audited by its names-only reason.
-        const code = error instanceof ApiError ? namesOf(error) : 'failed';
-        deps.audit.append({ action: 'approval.executed', subject: id, at: now(), detail: { result: 'failed', reason_code: code } });
+        notExecuted(id, error);
         throw error;
       } finally {
         bytes.fill(0);
       }
+    },
+
+    useSpare(id, cookie, proof) {
+      viewer(cookie);
+      const r = pending(id);
+      const action = actionOf(r);
+      // Only a rotation can take a spare; refused before the proof spends its nonce.
+      if (action.kind !== 'rotate_key') return Promise.reject(new ApiError('bad_request'));
+      const approverId = proven(r, proof);
+      // KBOX-57: a stored location the entry now refuses fails the task with that code, as a paste does.
+      refuseUnplaced(id, action.keyref);
+      try {
+        // `start` refuses `pool_empty` when the key has no usable spare by now: the task stays pending for a paste.
+        deps.orchestrator.start({ keyref: action.keyref, origin: 'spare' });
+      } catch (error) {
+        notExecuted(id, error);
+        throw error;
+      }
+      approved(id, approverId);
+      return Promise.resolve({ keyref: action.keyref });
     },
 
     async submitSpares(id, cookie, body, proof) {
@@ -453,8 +500,11 @@ interface SpareBody {
   readonly proof: ProofBytes;
 }
 
-/** The two bodies of `POST /p/<id>`: one value (KBOX-12) or a spare submit (KBOX-69). Which one the task takes is the flow's question. */
-type PostBody = ({ readonly kind: 'one' } & PasteBody) | ({ readonly kind: 'spares' } & SpareBody);
+/**
+ * The three bodies of `POST /p/<id>`: one value (KBOX-12), a spare submit (KBOX-69), or `{use_spare: true, proof}` (KBOX-71). Which one the
+ * task takes is the flow's question.
+ */
+type PostBody = ({ readonly kind: 'one' } & PasteBody) | ({ readonly kind: 'spares' } & SpareBody) | { readonly kind: 'use_spare'; readonly proof: ProofBytes };
 
 const isMembers = (raw: unknown): raw is Record<string, unknown> => typeof raw === 'object' && raw !== null && !Array.isArray(raw);
 
@@ -482,8 +532,17 @@ function parseSpareBody(raw: Record<string, unknown>): Parsed<SpareBody> {
   return fits ? { ok: true, value: { submit: { values: values as string[] }, proof: proof.value } } : { ok: false };
 }
 
+/** KBOX-71: `{use_spare: true, proof}`, closed: no value and no verify hint. */
+function parseUseSpare(raw: Record<string, unknown>): Parsed<PostBody> {
+  const keys = Object.keys(raw);
+  if (keys.length !== 2 || raw['use_spare'] !== true) return { ok: false };
+  const proof = parseProof(raw['proof']);
+  return proof.ok ? { ok: true, value: { kind: 'use_spare', proof: proof.value } } : { ok: false };
+}
+
 function parsePostBody(raw: unknown): Parsed<PostBody> {
   if (!isMembers(raw)) return { ok: false };
+  if (Object.hasOwn(raw, 'use_spare')) return parseUseSpare(raw);
   if (Object.hasOwn(raw, 'values') || Object.hasOwn(raw, 'finished')) {
     const spares = parseSpareBody(raw);
     return spares.ok ? { ok: true, value: { kind: 'spares', ...spares.value } } : spares;
@@ -508,6 +567,7 @@ export function pasteRoutes(paste: Paste): Route[] {
       handle: async ({ params, cookie, body }) => {
         const id = params['id'] ?? '';
         if (body.kind === 'spares') return spareReply(await paste.submitSpares(id, cookie, body.submit, body.proof), body.submit);
+        if (body.kind === 'use_spare') return { status: 201, json: { status: 'started', ...(await paste.useSpare(id, cookie, body.proof)) } };
         return { status: 201, json: { status: 'stored', ...(await paste.submit(id, cookie, body.value, body.proof, body.verifyHint)) } };
       },
     }),

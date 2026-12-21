@@ -113,7 +113,10 @@ function sentences(action: Action, ctx: PageContext): string[] {
     case 'delete_key':
       return [`Delete the key ${action.keyref} at its platform.`, ...deletionLines(ctx.deletion)];
     case 'rotate_key':
-      return [`Change the key ${action.keyref} for a new one.`];
+      return [
+        `Change the key ${action.keyref} for a new one.`,
+        ...(ctx.sparesUsable === undefined || ctx.sparesUsable === 0 ? [] : [`The box puts one of the spare keys you pasted earlier in place of ${action.keyref} (${ctx.sparesUsable} held).`]),
+      ];
     case 'demote':
       return [`Lower the class of the key ${action.keyref}, so it changes without asking you.`, ...(ctx.fallsTo === 'ordinary' ? [FIXED.demoteToOrdinary] : ctx.fallsTo === 'admin' ? [FIXED.demoteStaysAdmin] : [])];
     case 'grant':
@@ -202,7 +205,12 @@ export interface PageContext {
   readonly deletion?: DeletionFacts;
   /** add_spares (KBOX-69): how many spare keys the task's submits have held so far; absent or 0: none yet. */
   readonly sparesHeld?: number;
+  /** rotate_key approval (KBOX-71): how many usable spares the key holds, one of which the rotation takes; absent or 0: it takes none. */
+  readonly sparesUsable?: number;
 }
+
+/** KBOX-71: the line a pending rotate_key paste task adds when its key now holds usable spares (the submit `{use_spare: true}`). */
+export const useSpareLine = (usable: number): string => `Use a spare key instead (${usable} held).`;
 
 /** KBOX-62: what a deletion of a stored key will do, as its page says it. */
 export interface DeletionFacts {

@@ -3,7 +3,8 @@
 // the intent of an unleased run with no stored generation is an orphan from a crash between create and store: revoked, confirmed, audited, and
 // the run goes again under a new run id. A `kbox_` key that matches no intent and no generation raises one notice. A key whose run holds a
 // lease is never touched: that run is working on it right now. An unleased `issuing` run that stored nothing goes again only when a
-// COMPLETE listing of the key's recorded location lacks its intent key; an incomplete listing keeps it open until the next reconcile.
+// COMPLETE listing of the key's recorded location lacks its intent key; an incomplete listing keeps it open until the next reconcile. A run
+// of origin `spare` (KBOX-71) made no platform key, so it goes again with no listing, under its own run id.
 import type { Audit } from '../ports/audit.ts';
 import type { Clock } from '../ports/clock.ts';
 import type { EventLog } from '../ports/events.ts';
@@ -112,9 +113,11 @@ export function createReconciler(deps: ReconcileDeps): Reconciler {
   /**
    * Whether an unleased `issuing` run may go again. One that stored its generation is continued (nothing is lost). One that stored nothing is
    * restarted only when its intent key is proven off the platform: absence counts only from a complete listing of the key's recorded location.
-   * An incomplete or failed listing keeps the run open and the next reconcile tries again: the platform may still hold the key.
+   * An incomplete or failed listing keeps the run open and the next reconcile tries again: the platform may still hold the key. A run of origin
+   * `spare` (KBOX-71) never asked its platform to make a key, so it has no orphan and nothing to wait for: it goes again before any listing.
    */
   async function mayGoAgain(run: RunRow): Promise<boolean> {
+    if (run.origin === 'spare') return true;
     if (store.gen(run.keyref, run.genNew) !== undefined) return true;
     const head = store.key(run.keyref);
     const info = store.keyInfo(run.keyref);

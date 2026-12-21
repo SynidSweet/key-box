@@ -244,7 +244,7 @@ export async function startCore(env: NodeJS.ProcessEnv, runtime: CoreRuntime = s
       refuseUnwired: true,
       executors: { install_update: updater.executor, rotate_key: viaRotation('rotate_key'), add_key: viaRotation('add_key'), delete_key: viaRotation('delete_key'), ...keyActions.executors, set_allow_rules: allowRules.executor, ...vercelOps.executors },
       updateChanges: (action) => updater.changes(action),
-      pageFacts: (action) => ({ ...keyActions.pageFacts(action), ...(rotation?.deletion.pageFacts(action) ?? {}) }),
+      pageFacts: (action) => ({ ...keyActions.pageFacts(action), ...(rotation?.deletion.pageFacts(action) ?? {}), ...(rotation?.pageFacts(action) ?? {}) }),
       precheck,
     });
     vercelPages = vercelRoutes({ ops: vercelOps, approvals: approve.approvals, precheck });

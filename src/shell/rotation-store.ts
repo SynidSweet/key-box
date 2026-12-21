@@ -10,6 +10,7 @@ import { sameLocation } from '../pure/location.ts';
 import { insertEvent } from './events.ts';
 import { inTransaction } from './db.ts';
 import { isDeleting } from './deletion-store.ts';
+import { returnSpareIn, takeSpareIn } from './spare-store.ts';
 import type { MetaKey } from '../ports/meta.ts';
 import type { Step } from '../pure/rotation-machine.ts';
 
@@ -268,6 +269,19 @@ export interface RotationStore {
   demoteKey(keyref: string, to: KeyClass): void;
 
   putGen(gen: NewGen): void;
+  /**
+   * KBOX-71 (f), KBOX-68: in one transaction, `putGen`'s statement for the pending generation, the spare `claimed` by the run becoming `taken`
+   * with this generation, and exactly one `key.changed` (revision 8). A spare no longer claimed by the run throws `conflict` `spare_moved` and
+   * nothing is written.
+   */
+  putSpareGen(gen: NewGen & { readonly status: 'pending' }, spare: { readonly seq: number; readonly runId: string }): void;
+  /**
+   * KBOX-71, the return before any push (KBOX-17 as amended): in one transaction the generation becomes `failed`, the spare `taken` with it goes
+   * back to `held`, and one `key.changed` is written. `not_found` for no such generation; a spare not taken with it throws `conflict` `spare_moved`.
+   */
+  failSpareGen(keyref: string, gen: number, seq: number): void;
+  /** KBOX-71 cleanup: the key's `expires_at` (KBOX-52), with its `key.changed`, only when the stored value differs. True when it was written. */
+  setExpiry(keyref: string, expiresAt: number | null): boolean;
   /** Records the first successful STS exchange signed with the generation: writes only while `provedAt` is null, so a second call keeps the first time. `not_found` for no such generation. */
   markProved(keyref: string, gen: number, at: number): void;
   /** Sets `provedAt` back to null (a rotation that fails `jwks_not_taken` leaves the current generation unproven). `not_found` for no such generation. */
@@ -327,6 +341,14 @@ export function createRotationStore(db: DatabaseSync, clock: Clock, hub: EventSi
   };
   const runStored = (runId: string): RunStored | undefined => db.prepare('SELECT * FROM rotation_runs WHERE run_id = ?').get(runId) as RunStored | undefined;
   const keyChanged = (keyref: string): void => void insertEvent(db, clock.now(), 'key.changed', { keyref });
+  /** The one statement that writes a generation row (`putGen` and `putSpareGen`); its caller writes the event. */
+  const insertGen = (gen: NewGen): void =>
+    void db
+      .prepare(
+        `INSERT INTO rotation_gens (keyref, gen, status, platform_key_id, region, project) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (keyref, gen) DO UPDATE SET status = excluded.status, platform_key_id = excluded.platform_key_id, region = excluded.region, project = excluded.project`,
+      )
+      .run(gen.keyref, gen.gen, gen.status, gen.platformKeyId, gen.location.region ?? null, gen.location.project ?? null);
   const rotationState = (r: RunStored): void => void insertEvent(db, clock.now(), 'rotation.state', { run_id: r.run_id, keyref: r.keyref, state: r.state, step: r.failed_step ?? r.state });
 
   const self: RotationStore = {
@@ -439,12 +461,30 @@ export function createRotationStore(db: DatabaseSync, clock: Clock, hub: EventSi
 
     putGen(gen) {
       write(() => {
-        db.prepare(
-          `INSERT INTO rotation_gens (keyref, gen, status, platform_key_id, region, project) VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT (keyref, gen) DO UPDATE SET status = excluded.status, platform_key_id = excluded.platform_key_id, region = excluded.region, project = excluded.project`,
-        ).run(gen.keyref, gen.gen, gen.status, gen.platformKeyId, gen.location.region ?? null, gen.location.project ?? null);
+        insertGen(gen);
         // KBOX-33 (revision 8): a pending value is listed in the share file from the write, so the write is one change of the key.
         if (gen.status === 'pending') keyChanged(gen.keyref);
+      });
+    },
+    putSpareGen(gen, spare) {
+      write(() => {
+        insertGen(gen);
+        takeSpareIn(db, clock.now(), gen.keyref, spare.seq, spare.runId, gen.gen);
+        keyChanged(gen.keyref);
+      });
+    },
+    failSpareGen(keyref, gen, seq) {
+      write(() => {
+        if (db.prepare("UPDATE rotation_gens SET status = 'failed' WHERE keyref = ? AND gen = ?").run(keyref, gen).changes === 0) throw new ApiError('not_found');
+        returnSpareIn(db, clock.now(), keyref, seq, gen);
+        keyChanged(keyref);
+      });
+    },
+    setExpiry(keyref, expiresAt) {
+      return write(() => {
+        if (db.prepare('UPDATE keys SET expires_at = ? WHERE keyref = ? AND expires_at IS NOT ?').run(expiresAt, keyref, expiresAt).changes === 0) return false;
+        keyChanged(keyref);
+        return true;
       });
     },
     markProved(keyref, gen, at) {

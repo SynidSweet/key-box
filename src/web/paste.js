@@ -3,7 +3,7 @@
 // is emptied only after the box stored the key.
 import { browser, byId, call, fromB64u, notifier, pasteChallenge, prove } from './webauthn-client.js';
 
-/** @typedef {{ paste_id: string, title: string, lines: string[], phrase: string, platform_link?: string, digest_b64: string, nonce_b64: string, verify_hints?: string[], verify_hint?: string, values_max?: number }} Task */
+/** @typedef {{ paste_id: string, title: string, lines: string[], phrase: string, platform_link?: string, digest_b64: string, nonce_b64: string, verify_hints?: string[], verify_hint?: string, values_max?: number, spares_usable?: number }} Task */
 
 /** @param {unknown} v @returns {v is Task} */
 function isTask(v) {
@@ -14,7 +14,9 @@ function isTask(v) {
   const stored = o['verify_hint'];
   const max = o['values_max'];
   const maxOk = max === undefined || (typeof max === 'number' && Number.isInteger(max) && max >= 1);
-  return ['paste_id', 'title', 'phrase', 'digest_b64', 'nonce_b64'].every((k) => typeof o[k] === 'string') && Array.isArray(o['lines']) && o['lines'].every((l) => typeof l === 'string') && hintsOk && (stored === undefined || typeof stored === 'string') && maxOk;
+  const usable = o['spares_usable'];
+  const usableOk = usable === undefined || (typeof usable === 'number' && Number.isInteger(usable) && usable >= 1);
+  return ['paste_id', 'title', 'phrase', 'digest_b64', 'nonce_b64'].every((k) => typeof o[k] === 'string') && Array.isArray(o['lines']) && o['lines'].every((l) => typeof l === 'string') && hintsOk && (stored === undefined || typeof stored === 'string') && maxOk && usableOk;
 }
 
 /** Whether the select holds its options yet. */
@@ -83,6 +85,8 @@ function show(task) {
   byId('words').replaceChildren(...lines);
   showHints(task);
   showSpares(task);
+  // KBOX-71: a key change whose key now holds spares can take one instead of a paste.
+  byId('use-spare').hidden = typeof task.spares_usable !== 'number';
 }
 
 byId('send').addEventListener('click', () => {
@@ -200,5 +204,15 @@ byId('finish').addEventListener('click', () => {
     await call(`/p/${task.paste_id}`, { finished: true, proof });
     clearFields();
     notifier.say('Finished. The box keeps the spare keys.');
+  });
+});
+
+// --- a spare in place of the paste (KBOX-71) ---------------------------------------------------------------------------------------------
+// The same proof over the same key change approves it; the box then puts one of the key's spares in place, and the paste field is not used.
+
+byId('use-spare').addEventListener('click', () => {
+  withProof(async (task, proof) => {
+    await call(`/p/${task.paste_id}`, { use_spare: true, proof });
+    notifier.say('Approved. The box puts a spare key in place.');
   });
 });

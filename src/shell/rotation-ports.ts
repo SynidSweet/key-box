@@ -6,6 +6,8 @@ import type { BoxKeyPublisher, BoxMadeKey } from '../ports/platform.ts';
 import type { KeyClass, KeyLocation, KeyShape, Lent, LocationSchema, PlatformId, Scope } from '../ports/types.ts';
 import type { Vault } from '../ports/vault.ts';
 import type { Step } from '../pure/rotation-machine.ts';
+import { usable } from '../pure/spares.ts';
+import type { SpareStatus } from '../pure/spares.ts';
 import { keyrefOf } from '../pure/class.ts';
 import { checkLocation } from '../pure/location.ts';
 import type { LocationRefusal } from '../pure/location.ts';
@@ -113,14 +115,43 @@ export const storedPlacement = (
 
 /**
  * KBOX-34: whether a stored key's next value comes by paste, never by a run: a key made on the phone, or a master key whose issuer is not
- * `selfRotate` (no issuer can make another kind's master). A box-made key (KBOX-55) is rotated by an approval, never a paste. The scheduler,
- * `POST /api/rotations`, the `rotate_key` executor and a run's start all ask this one function.
+ * `selfRotate` (no issuer can make another kind's master). A box-made key (KBOX-55) is rotated by an approval, never a paste. The source of a
+ * key with no usable spare: every caller asks `rotationSourceOf` (KBOX-71), which asks this.
  */
 export function rotatesByPaste(source: Pick<PlatformSource, 'platform'>, head: KeyOf & { readonly class: KeyClass }): boolean {
   if (isPasteSource(source, head)) return true;
   const kit = kitFor(source, head);
   return kit !== undefined && kit.boxKey === undefined && head.class === 'master' && kit.issuer?.capabilities().selfRotate !== true;
 }
+
+const HOUR_MS = 3600_000;
+
+/** KBOX-71: where a stored key's next value comes from: its platform's issuer (a run), a paste on the phone, or the key's next spare. */
+export type RotationSource = 'issuer' | 'paste' | 'spare';
+
+/** KBOX-71: what the source choice reads of a key's spare pool: its spares, each with its status and expiry. */
+export interface SparePool {
+  list(keyref: string): readonly { readonly status: SpareStatus; readonly expiresAt: number | null }[];
+}
+
+/**
+ * KBOX-71: the one choice of a stored key's source, asked by `openRequest`, the `rotate_key` executor, `POST /api/rotations`, `proposalRefusal`
+ * and a run's start. `spare` exactly when the key is paste-source, `admin`, and holds a spare usable at `now` (held, and not expiring inside its
+ * grace plus 2 days); else `paste` when its next value comes by paste (`rotatesByPaste`); else `issuer`.
+ */
+export function rotationSourceOf(
+  source: Pick<PlatformSource, 'platform'>,
+  pool: SparePool,
+  key: KeyOf & { readonly class: KeyClass; readonly graceHours: number },
+  now: number,
+): RotationSource {
+  if (key.class === 'admin' && isPasteSource(source, key) && usableSpares(pool, key, now) > 0) return 'spare';
+  return rotatesByPaste(source, key) ? 'paste' : 'issuer';
+}
+
+/** KBOX-71: how many of the key's spares are usable at `now`: held, and not expiring inside the key's grace plus 2 days. */
+export const usableSpares = (pool: SparePool, key: { readonly keyref: string; readonly graceHours: number }, now: number): number =>
+  pool.list(key.keyref).filter((spare) => usable(spare, now, key.graceHours * HOUR_MS)).length;
 
 /** A verifier whose reach could not be judged (its `appliesTo` threw): it counts as applying and answers `unreachable` without a call. */
 const UNJUDGED: Verifier = { verify: () => Promise.resolve('unreachable') };
@@ -164,20 +195,21 @@ export type RotationRefusal = LocationRefusal | Extract<MasterResult, { ok: fals
 
 /**
  * KBOX-57, KBOX-58: what a proposal of a rotation of a stored key must clear before anything is proposed or opened: the stored location against
- * the entry as it is now; then, for an admin or master key rotated by paste, a verifier that applies to the key (no paste could settle
- * otherwise); for one a run makes (an approval, not a paste), the platform's master chosen by the key's stored location and scope items. `ok`
- * when it may go on. One function for `POST /api/rotations` and the schedule. A key without a stored record is judged on no scope and no place
- * for its verifier, and asks no placement and no master.
+ * the entry as it is now; then, for an admin or master key rotated by paste or by its next spare (KBOX-71), a verifier that applies to the key
+ * (no paste could settle otherwise, and a spare could not be checked); for one a run makes (an approval, not a paste), the platform's master
+ * chosen by the key's stored location and scope items. `ok` when it may go on. One function for `POST /api/rotations` and the schedule. A key
+ * without a stored record is judged on no scope and no place for its verifier, and asks no placement and no master.
  */
 export function proposalRefusal(
   source: Pick<PlatformSource, 'platform' | 'master'>,
-  head: KeyOf & { readonly class: KeyClass },
+  head: KeyOf & { readonly class: KeyClass; readonly graceHours: number },
   info: { readonly location: KeyLocation; readonly scopeItems: readonly string[] } | undefined,
+  pool: { readonly spares: SparePool; readonly now: number },
 ): 'ok' | RotationRefusal {
   const placed = info === undefined ? 'ok' : storedPlacement(source, head, info);
   if (placed !== 'ok') return placed;
   if (head.class === 'ordinary') return 'ok';
-  if (rotatesByPaste(source, head)) return verifierFor(kitFor(source, head), kindOfStored(info)) === undefined ? 'no_verifier' : 'ok';
+  if (rotationSourceOf(source, pool.spares, head, pool.now) !== 'issuer') return verifierFor(kitFor(source, head), kindOfStored(info)) === undefined ? 'no_verifier' : 'ok';
   // Only an issuer makes a key by run: a key whose kit has none (a box-made key, a platform with none registered) has no master to ask for.
   if (info === undefined || kitFor(source, head)?.issuer === undefined) return 'ok';
   const master = source.master(head.platform, info.location, info.scopeItems);
@@ -233,7 +265,14 @@ export function revokeMasterOf(
  * new value from a destination (`removed`), after each step is persisted. KBOX-55 (revision 9): after the box key's keys were uploaded in `issuing`
  * and before the step is persisted (`published`), and after the old generation was retired in `revoking` and before its retire upload (`old_retired`).
  */
-export type Point = 'issued' | 'stored' | 'pushed' | 'receipt' | 'taken' | 'redeployed' | 'removed' | 'published' | 'old_retired' | Step | DeletePoint;
+export type Point = 'issued' | 'stored' | 'pushed' | 'receipt' | 'taken' | 'redeployed' | 'removed' | 'published' | 'old_retired' | Step | DeletePoint | SparePoint;
+
+/**
+ * KBOX-71: where a run taking a spare may be stopped: after the claim, after `unknown` was written and before the status call, after the call
+ * answered and before its state is written, after the value was put at gen_new and before the store transaction (`stored` follows that
+ * transaction); and in a rollback before any push, after the generation failed and the spare went back and before the value file is deleted.
+ */
+export type SparePoint = 'spare_claimed' | 'spare_activating' | 'spare_activated' | 'spare_put' | 'spare_returned';
 
 /** KBOX-62: where a deletion may be stopped: after its open, its end calls, its first verdict, its confirmation, its vault loop and its erase. */
 export type DeletePoint = 'delete_opened' | 'delete_end_called' | 'delete_dead_seen' | 'delete_confirmed' | 'delete_vault_retired' | 'delete_erased';

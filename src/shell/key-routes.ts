@@ -17,8 +17,9 @@ import type { AddKey, RotateKey } from './new-key.ts';
 import type { Orchestrator } from './orchestrator.ts';
 import type { Paste } from './paste.ts';
 import { isRecord, only } from './routes-approve.ts';
-import { overlapOf, proposalRefusal, rotatesByPaste, verifierFor } from './rotation-ports.ts';
-import type { PlatformSource } from './rotation-ports.ts';
+import { overlapOf, proposalRefusal, rotationSourceOf, verifierFor } from './rotation-ports.ts';
+import type { PlatformSource, SparePool } from './rotation-ports.ts';
+import type { Clock } from '../ports/clock.ts';
 import type { DestinationRow, RotationStore } from './rotation-store.ts';
 import type { SparePaste } from './spare-paste.ts';
 import type { KeyLocation } from '../ports/types.ts';
@@ -31,8 +32,11 @@ export interface KeyRouteDeps {
   readonly paste: Paste;
   /** KBOX-69: which keys may have a spare task opened (`POST /api/spares`). */
   readonly spares: Pick<SparePaste, 'openRefusal'>;
+  /** KBOX-71: the keys' spares, which decide whether a rotation takes a spare (an approval) or asks for a paste. */
+  readonly pool: SparePool;
   readonly source: PlatformSource;
   readonly random: Random;
+  readonly clock: Clock;
 }
 
 const ENV_KEY_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -137,12 +141,14 @@ export function keyRoutes(deps: KeyRouteDeps): Route[] {
         const info = store.keyInfo(body.keyref);
         // Where a run makes the key (an approval, not a paste) the platform's master is asked first: none is `no_master`, two `master_ambiguous`; where a
         // paste would, a verifier that applies to the key (KBOX-58, `no_verifier`), before the status changes.
-        const placed = proposalRefusal(deps.source, head, info);
+        const now = deps.clock.now();
+        const placed = proposalRefusal(deps.source, head, info, { spares: deps.pool, now });
         if (placed !== 'ok') throw rejected(placed);
         if (head.class === 'ordinary') return { status: 201, json: { run_id: deps.orchestrator.start({ keyref: body.keyref, origin: 'agent' }).runId } };
         const action: RotateKey = { kind: 'rotate_key', keyref: body.keyref };
-        // KBOX-34: a paste-source platform's key, and a master whose issuer is not selfRotate, are rotated by a paste.
-        if (rotatesByPaste(deps.source, head)) {
+        // KBOX-34: a paste-source platform's key, and a master whose issuer is not selfRotate, are rotated by a paste; one with a usable spare
+        // by an approval that takes it (KBOX-71).
+        if (rotationSourceOf(deps.source, deps.pool, head, now) === 'paste') {
           store.setStatus(body.keyref, 'awaiting_paste');
           return { status: 202, json: { paste_task_id: deps.paste.open({ action, requester: { kind: 'token', label: actor } }).paste_id } };
         }

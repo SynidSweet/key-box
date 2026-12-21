@@ -92,6 +92,10 @@ export interface SpareStore {
    * `held` and unbound (it changed, or is bound already), left unchanged; `id_live` when the unique live-id index refuses the id, the row left unbound and unchanged.
    */
   rebind(keyref: string, seq: number, to: Rebind): RebindOutcome;
+  /** KBOX-71 (c): what the box knows of the spare at its platform, by one compare-and-set on the expected status; true when the row matched. */
+  setPlatformState(keyref: string, seq: number, from: Expect, state: PlatformState): boolean;
+  /** Every spare in the status, across all keys (their keys may be gone), by key then `seq`: the tick's sweep reads these. */
+  inStatus(status: SpareStatus): readonly Spare[];
   /** Sets or clears the first dead verdict of a `dead` row. */
   markDeadSeen(keyref: string, seq: number, at: number | null): boolean;
   /** Start-up, before the first tick: every `settling` row (its job died with the process) is `held` with `platform_state` `unknown`. Answers how many. */
@@ -119,6 +123,12 @@ function moveIn(db: DatabaseSync, now: number, keyref: string, seq: number, from
     column('run_id', null);
     column('taken_gen', null);
   }
+  const { where, guard } = guardOf(keyref, seq, from);
+  return Number(db.prepare(`UPDATE key_spares SET ${sets.join(', ')} WHERE ${where}`).run(...set, ...guard).changes) === 1;
+}
+
+/** The compare part of every compare-and-set: the row, its expected status, and for a claimed row its run, for a taken row its generation. */
+function guardOf(keyref: string, seq: number, from: Expect): { readonly where: string; readonly guard: readonly (string | number)[] } {
   const where = ['keyref = ?', 'seq = ?', 'status = ?'];
   const guard: (string | number)[] = [keyref, seq, from.status];
   if (from.status === 'claimed') {
@@ -129,7 +139,7 @@ function moveIn(db: DatabaseSync, now: number, keyref: string, seq: number, from
     where.push('taken_gen = ?');
     guard.push(from.takenGen);
   }
-  return Number(db.prepare(`UPDATE key_spares SET ${sets.join(', ')} WHERE ${where.join(' AND ')}`).run(...set, ...guard).changes) === 1;
+  return { where: where.join(' AND '), guard };
 }
 
 /** In the caller's transaction: `claimed` by this run to `taken` with the generation. A miss throws `conflict` `spare_moved`, so the caller's rows roll back. */
@@ -217,6 +227,12 @@ export function createSpareStore(db: DatabaseSync, clock: Clock, vault: Vault): 
       });
     },
     transition: (keyref, seq, from, to) => inTransaction(db, () => moveIn(db, clock.now(), keyref, seq, from, to)),
+    setPlatformState: (keyref, seq, from, state) =>
+      inTransaction(db, () => {
+        const { where, guard } = guardOf(keyref, seq, from);
+        return Number(db.prepare(`UPDATE key_spares SET platform_state = ?, changed_at = ? WHERE ${where}`).run(state, clock.now(), ...guard).changes) === 1;
+      }),
+    inStatus: (status) => (db.prepare('SELECT * FROM key_spares WHERE status = ? ORDER BY keyref, seq').all(status) as unknown as Stored[]).map(toSpare),
     rebind: (keyref, seq, to) =>
       inTransaction(db, () => {
         try {

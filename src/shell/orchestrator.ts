@@ -26,9 +26,10 @@ import type { KeyMachine, ProofVerdict, Step } from '../pure/rotation-machine.ts
 import type { DeletionDriver } from './delete-run.ts';
 import { confirmRevoked, enderOf, revokeAndConfirm } from './revoke-confirm.ts';
 import type { Ender, RevokeTarget } from './revoke-confirm.ts';
-import { isPasteSource, kindOfStored, kitFor, overlapOf, setterOf, storedPlacement, tryLend, verifierFor, verifyTargetOf } from './rotation-ports.ts';
+import { isPasteSource, kindOfStored, kitFor, overlapOf, rotationSourceOf, setterOf, storedPlacement, tryLend, verifierFor, verifyTargetOf } from './rotation-ports.ts';
 import type { MasterResult, PlatformKit, PlatformSource, Point } from './rotation-ports.ts';
 import type { DestinationRow, KeyHead, KeyInfo, Receipt, RotationStore, RunOrigin, RunRow } from './rotation-store.ts';
+import type { SpareTaker } from './spare-take.ts';
 
 const HOUR_MS = 3600_000;
 /** The destination kind that is a delivery to the workstation, not an adapter (KBOX-34). */
@@ -83,13 +84,16 @@ export interface OrchestratorDeps extends PlatformSource {
   readonly checkpoint?: (point: Point) => void | Promise<void>;
   /** KBOX-62: what a step of a deletion's run (origin `delete`) does; none: such a run throws (`internal`) and is retried. */
   readonly deletion?: DeletionDriver;
+  /** KBOX-71: step 3 of a run of origin `spare` and the return of its spare; none: `start` refuses origin `spare` (`pool_empty`). */
+  readonly spares?: SpareTaker;
 }
 
 export interface Orchestrator {
   /**
    * Opens a run for the key and works on it in the background: `not_found` for no such key, `conflict` for a run already open, `rejected`
    * with a location code for a stored location the entry now refuses (KBOX-57), `rejected` (`no_issuer`) for a run without a value on a
-   * paste-source platform (KBOX-34).
+   * paste-source platform (KBOX-34) unless its origin is `spare`, and `rejected` (`pool_empty`) for origin `spare` when the key's source is not
+   * `spare` (no usable spare, a value given, or no taker) (KBOX-71).
    */
   start(input: StartInput): RunRow;
   /**
@@ -98,11 +102,11 @@ export interface Orchestrator {
    * write for a reference a `keys` or `rotation_keys` row holds (KBOX-57).
    */
   create(key: NewKey, value?: Uint8Array): Promise<{ readonly status: 'works' | 'failed' }>;
-  /** After a start: works on every unfinished run again, re-leasing it, except an `issuing` run that stored nothing (reconcile's). */
+  /** After a start: works on every unfinished run again, re-leasing it, except one that may hold an orphan (`mayHoldOrphan`: reconcile's). */
   resume(): Promise<void>;
   /**
-   * Takes up an unleased `issuing` run again (reconcile): continues it when its new generation is stored (KBOX-51: a crash between store and
-   * the step's write), else abandons it and opens a new run for its key under a new run id.
+   * Takes up an unleased `issuing` run again (reconcile): continues it when it cannot hold an orphan (its new generation is stored, KBOX-51: a
+   * crash between store and the step's write; or its origin is `spare`, KBOX-71), else abandons it and opens a new run for its key under a new run id.
    */
   retake(runId: string): RunRow;
   /** True while this process works on a run of the key: reconcile leaves it alone. */
@@ -269,6 +273,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     if (kit.boxKey !== undefined) return boxStep(run, head, info, kit.boxKey, kit.boxKeyPublisher);
     switch (run.state) {
       case 'issuing':
+        // KBOX-71: a run of origin `spare` takes the key's next spare, asked before the `no_issuer` check of a paste-source key.
+        if (run.origin === 'spare' && deps.spares !== undefined) return takeSpare(run, deps.spares);
         return overlapOf(kit) ? issue(run, head, kit) : setNew(run, head, kit);
       case 'verifying':
         return verifyNew(run, head, kit, 'verifying', 'verify');
@@ -333,8 +339,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   // --- steps 3 and 4: create and store ----------------------------------------------------------------------------------------
 
-  /** An `issuing` run whose new generation was never stored: a key its platform made, if any, is an orphan for reconcile. */
+  /** An `issuing` run whose new generation was never stored. */
   const storedNothing = (run: RunRow): boolean => run.state === 'issuing' && store.gen(run.keyref, run.genNew) === undefined;
+
+  /**
+   * KBOX-51, KBOX-71: a run reconcile must settle before it goes on: it stored nothing at `issuing`, so a key its platform made, if any, is an
+   * orphan. A run of origin `spare` never asks its platform to make a key, so it never holds one: it is resumed and retaken as it is.
+   */
+  const mayHoldOrphan = (run: RunRow): boolean => storedNothing(run) && run.origin !== 'spare';
+
+  /** KBOX-71 step 3 for origin `spare`: the taker is handed this process's own `point`, as the deletion step is. */
+  async function takeSpare(run: RunRow, taker: SpareTaker): Promise<Next> {
+    const taken = await taker.take(run, { point });
+    return taken.then === 'advance' ? advance(run, 'issuing') : fail(run, 'issuing', taken.code);
+  }
 
   async function issue(run: RunRow, head: KeyHead, kit: PlatformKit): Promise<Next> {
     const issuer = kit.issuer;
@@ -741,6 +759,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     // KBOX-55: a box-made key's rollback asks for no master: nothing was pushed or issued at a platform.
     if (kit.boxKey !== undefined) return boxRollBack(run);
     const receipts = store.receipts(run.runId);
+    // KBOX-71, KBOX-17 as amended: with no receipt row nothing was pushed, so a spare run's value never left the box: its spare goes back to
+    // the pool and gen_new is failed and deleted, with no master. With any receipt (or no spare taken with gen_new) the rollback is today's.
+    if (run.origin === 'spare' && deps.spares !== undefined && receipts.length === 0 && (await deps.spares.giveBack(run, { point })) === 'returned') {
+      store.update(run.runId, { state: 'failed' });
+      return 'wait';
+    }
     const created = store.gen(run.keyref, run.genNew);
     const id = created?.platformKeyId ?? fresh?.id ?? null;
     // KBOX-57: the master is needed only to undo something at a destination or at the platform; a run that failed before it changed anything
@@ -976,8 +1000,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   function start(input: StartInput): RunRow {
     const { head, info } = placedKeyOf(input.keyref);
-    // KBOX-34: a paste-source platform cannot issue; its keys change only by a paste (a value), never by an api run.
-    if (input.value === undefined && isPasteSource(deps, head)) throw new ApiError('rejected', 'no_issuer');
+    // KBOX-71: a run that takes a spare needs the key's source to be `spare` now (paste-source, admin, a usable spare) and a taker to take it.
+    const taker = deps.spares;
+    if (input.origin === 'spare' && (input.value !== undefined || taker === undefined || rotationSourceOf(deps, taker.pool, head, now()) !== 'spare')) throw new ApiError('rejected', 'pool_empty');
+    // KBOX-34: a paste-source platform cannot issue; its keys change only by a paste (a value) or by a spare, never by an api run.
+    if (input.value === undefined && input.origin !== 'spare' && isPasteSource(deps, head)) throw new ApiError('rejected', 'no_issuer');
     const genOld = store.gens(input.keyref).find((g) => g.status === 'current')?.gen ?? 0;
     // overlap:false (review N6): the platform's one credential is set to a value the box chose, and a failure sets the current one back; with
     // no current generation there is nothing to set back, and the box would overwrite a credential it never held.
@@ -1035,13 +1062,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       return { status: store.key(key.keyref)?.status === 'works' ? 'works' : 'failed' };
     },
     async resume() {
-      for (const run of store.activeRuns()) if (!storedNothing(run)) launch(run.runId);
+      for (const run of store.activeRuns()) if (!mayHoldOrphan(run)) launch(run.runId);
       await idle();
     },
     retake(runId) {
       const old = store.run(runId);
       if (old === undefined) throw new ApiError('not_found');
-      if (!storedNothing(old)) {
+      // KBOX-71: a run of origin `spare` is never abandoned and never restarted with origin `reconcile`: it is launched as it is.
+      if (!mayHoldOrphan(old)) {
         launch(runId);
         return old;
       }
