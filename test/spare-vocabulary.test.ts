@@ -16,9 +16,10 @@ const NOTICES: readonly (readonly [string, string])[] = [
   ['spare_switched_on', 'spare key switched on outside the box'],
   ['spare_bind_undone', 'spare key could not be told apart'],
   ['spare_key_gone', 'spare key of an erased key'],
+  ['spare_undo_failed', 'key switched off by mistake is still off'],
 ];
 
-test('KBOX-31 each of the five spare notices is a box.notice with its code and its exact text, and the earlier texts stay', () => {
+test('KBOX-31 each of the six spare notices is a box.notice with its code and its exact text, and the earlier texts stay', () => {
   for (const [code, text] of NOTICES) {
     assert.equal(SPARE_NOTICES[code as keyof typeof SPARE_NOTICES], text);
     assert.equal(parseEventData('box.notice', { code, text }).ok, true, code);
