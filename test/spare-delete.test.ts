@@ -287,8 +287,12 @@ test('KBOX-74 done and absent count as ended; refused, unreachable and master_re
   await w.pass(2 * MINUTE);
   assert.equal(control.calls.filter((c) => c.id === 'sk-retry').length, 3, 'the second wait is longer (2 minutes)');
   await w.pass(10 * MINUTE);
-  assert.equal(statusOf(w, kept.seq), 'proven');
-  assert.equal(statusOf(w, absent.seq), 'proven', 'absent counted as ended and the verifier agreed');
+  // The erase removes every key_spares row, so the proof is read from its audit, written when the proof was committed.
+  assert.deepEqual(
+    w.audits('spare.proven').map((a) => (a.detail as { seq: number }).seq).sort((x, y) => x - y),
+    [kept.seq, absent.seq].sort((x, y) => x - y),
+    'both spares were proven; absent counted as ended and the verifier agreed',
+  );
   assert.deepEqual(
     w.audits('spare.state_set')
       .filter((a) => (a.detail as { seq: number }).seq === kept.seq)
