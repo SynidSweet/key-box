@@ -330,6 +330,21 @@ A resumed rollback that finds `gen_new` already `failed` goes straight to 2. No 
 
 **Cleanup after promote.** The tick's sweep deletes the file of a `taken` spare once its `taken_gen` is `current`, `grace`, `retired` or `failed`, or has no row, and then writes one `key.changed`. Until then the relay scanner watches the value both as a spare and as its generation, and the share file lists it as its generation (revision 8). At the promote of a generation taken from a bound spare, the sweep also writes the key's `keys.expires_at` from the spare's `expires_at` (null when unbound), with the key's `key.changed`. It does this before deleting the file, and only when the stored value changes, so a crash between the two repeats it harmlessly. `KBOX-52`'s expiry rule then sets the next due date. These two sweep parts are built with this rule; `KBOX-73` adds the others.
 
+**Rulings at the spare-take review (2026-12-22).** Where the text above is silent:
+- **No spare control.** A bound spare on a platform entry that no longer declares spare control cannot be switched on. The run fails `spare_unreachable`, and the spare stays `held`. This is a guard: no shipped entry binds spares without control.
+- **A missing file.** Between (c) and (d) the take lends the spare's value. When the vault answers that the file is absent (`VaultError` `unknown_key`), the spare becomes `dead` `lost`, and the step goes to (b). A `lost` death is not one of the run's `SPARE_DEATHS_PER_RUN`, because no value is lost by recording it. The first `lost` spare of the run sends one `box.notice` `spare_lost`, as `KBOX-73`'s sweep would have, because the sweep never sees a row that is already dead. Any other lend or read failure is the step's own failure: the run fails, and the spare returns to `held`.
+- **(d) cannot read.** If the current or a grace generation cannot be read for the duplicate guard, the run fails `cannot_compare`, and the spare returns to `held` (fail closed, as `KBOX-12`).
+- **(a) is a compare-and-set too.** If (a)'s write changes no row, the run fails `spare_moved`.
+- **Crash points.** One more point, `spare_returned`, sits in the rollback after `failSpareGen`'s transaction. The point after (f)'s transaction is the existing `stored`.
+- **`use_spare` answers** 201 `{status: 'started', keyref}`.
+- **"(<n> held)"** counts the key's usable spares.
+- **Two ports.** `spare-take.ts` gives the orchestrator `SpareTaker` (take, give back, release) and the tick `SpareSweep` (the sweep's release and cleanup parts). `KBOX-73` adds its sweep parts to `SpareSweep`.
+- **Accepted limits.**
+  - A crash after a `verifier_rejected` kill and before its notice is written loses that run's `spare_dead` notice.
+  - A crash after (f)'s transaction and before its audit loses the `spare.taken` row. The spare's state is right in both cases.
+  - A crash after (c) wrote `active` and before (e) resumes without the `ACTIVATION_SETTLE_TRIES` re-asks. A spare that the verifier rejects while the reactivation propagates then dies `verifier_rejected`, and counts toward the run's two deaths.
+- **Notices.** Deaths in (c) and (d) send no notice. That is the letter of (e), and the dead spare stays watched until `KBOX-73` proves it.
+
 Test (`test/spare-take.test.ts`, new file; `rotationWorld` with its new optional `SpareTaker`, `FakeClock`, the fakes above; crash points use the orchestrator's existing `point` seam through `take(run, {point})`, adding `spare_claimed`, `spare_activating`, `spare_activated` and `spare_put`):
 - each caller of `rotationSourceOf` (`openRequest`, the executor, `POST /api/rotations`, `proposalRefusal`) and `requestWaits` for a key with no spares behaves exactly as before, as a negative control;
 - with one usable spare, due opens an approval and no paste task, and approving it runs to `current` with the spare's value and no paste;
@@ -354,6 +369,13 @@ Test (`test/spare-take.test.ts`, new file; `rotationWorld` with its new optional
 - the taken spare's file stays until promote and is then deleted, and `keys.expires_at` takes the spare's;
 - a value equal to the current generation's is `dead` `duplicate`;
 - `start` without a value for a paste-source key and another origin is still `no_issuer`.
+- From the review's rulings:
+  - a spare whose file is absent dies `lost`, is not one of the two deaths, and sends exactly one `spare_lost` per run;
+  - another lend failure fails the run with the spare `held`;
+  - an unreadable current generation fails the run `cannot_compare`, and so does an unreadable grace one, with the spare `held`;
+  - a bound spare with no spare control fails `spare_unreachable`, and the spare stays `held`;
+  - the executor answers `failed` `pool_empty` for a spare key whose last usable spare went between proposal and approval;
+  - a missed `returnSpareIn` writes nothing.
 
 **`KBOX-72` Spare control on Anthropic; Stripe spares are always live.** Source: the owner's words ("setting the old ones to inactive"), the Admin API facts above; decided here. The port `SpareControl` (`src/ports/issuer.ts`, a separate interface beside `Retirer`) is an optional entry member `spares`. Only Anthropic declares it, in `src/platforms/anthropic/spares.ts`. No member throws for any answer or failure of the platform. A failure to read the master itself (the box's own store, inside `Lent.use`) is not a platform answer: it propagates, as it does from the verifier, and is never relabelled as one of the outcomes below. Each caller (`KBOX-71` (c), the settle job, the deletion's ender) treats such a throw as its own step failure:
 - `listAll(master) → {complete, keys: [{id, name, status, hint, expiresAt}]}`, one reader with `keys.ts`; any failure, an unparsable body included, gives `complete: false`;
