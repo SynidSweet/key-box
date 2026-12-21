@@ -338,6 +338,7 @@ A resumed rollback that finds `gen_new` already `failed` goes straight to 2. No 
 - **Crash points.** One more point, `spare_returned`, sits in the rollback after `failSpareGen`'s transaction. The point after (f)'s transaction is the existing `stored`.
 - **`use_spare` answers** 201 `{status: 'started', keyref}`.
 - **"(<n> held)"** counts the key's usable spares.
+- **One `key.changed` per cleanup.** When the cleanup's expiry write at the promote changed `keys.expires_at`, that write's `key.changed` is the key's one. The file's delete follows in the same pass, with no await between, and writes no second `key.changed`. A pass whose expiry write changed nothing writes one `key.changed` after the delete, and so does a pass repeated after a crash.
 - **Two ports.** `spare-take.ts` gives the orchestrator `SpareTaker` (take, give back, release) and the tick `SpareSweep` (the sweep's release and cleanup parts). `KBOX-73` adds its sweep parts to `SpareSweep`.
 - **Accepted limits.**
   - A crash after a `verifier_rejected` kill and before its notice is written loses that run's `spare_dead` notice.
