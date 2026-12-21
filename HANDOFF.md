@@ -87,8 +87,10 @@ outside the repo.
     paste of a value the box already holds, or of the wrong kind, is refused before the verifier).
   - Spare pool (KBOX-68..74): `spare-store` (table `key_spares`, meta.db migration 4; every `key_spares` statement lives here, a
     source-scan test holds that; in-transaction writers the rotation and deletion stores call; `liveSpareRows` for the relay
-    scanner), `spare-ending` (the deletion's ender for spares). The `SpareControl` port is in `src/ports/issuer.ts`; Anthropic's
-    adapter is `src/platforms/anthropic/spares.ts`.
+    scanner), `spare-ending` (the deletion's ender for spares), `spare-paste` (KBOX-69's per-value checks, binding and store, behind
+    one in-process lock; the paste task itself stays in `paste.ts`, whose shared checks moved to `paste-checks.ts`). The `SpareControl`
+    port is in `src/ports/issuer.ts`; Anthropic's adapter is `src/platforms/anthropic/spares.ts`. `hintMatches` is in
+    `src/pure/key-hint.ts`.
   - Deletion: `key-delete` (the check, executor, page facts, start-up settle), `delete-run`, `deletion-store`.
   - Executors and identity: `key-executors`, `vercel-routes` (`POST /api/vercel/{projects,domains,settings}`), `box-keys`,
     `identity-routes`, `grant-checks`. Share: `share-source`, `share-writer` (`GET /api/share`, `share.version`).
@@ -144,11 +146,13 @@ outside the repo.
 1. Revision 6's pool units (KBOX-68..74; the owner accepted all seven of its decisions on 2026-12-20, the "Owner decisions" paragraph
    at the end of revision 6). On main: `spare-store`, `spare-control` (the `SpareControl` port and the Anthropic adapter; a failure to
    read the master propagates and is never relabelled as a platform answer), `spare-watch` (the relay scanner holds every live spare's
-   value; `liveSpareRows` is in `spare-store.ts`) and `spare-delete` (spares end with their key; the evidence alone decides a batch).
-   Next: `spare-paste` (worker-complex, with `retire-rev6-pins` commit B; brief outside the repo; it maps `spare_id_live`, skips
-   segment-refused ids, and re-checks `key_deleting` with no await before its insert), `spare-take`, `spare-inactive`, `spare-upkeep`
-   (carries the abandoned-deletion low-water test), and `probe-rev6` (the owner, with the Anthropic admin key; inactive storage stays off
-   until it passes). Every caller treats a `SpareControl` throw as its own step failure. Known limit: `listAll` is all-or-nothing.
+   value; `liveSpareRows` is in `spare-store.ts`), `spare-delete` (spares end with their key; the evidence alone decides a batch) and
+   `spare-paste` (KBOX-69, the 17th kind `add_spares`, with `retire-rev6-pins` commit B). Next: `spare-take`, `spare-inactive`,
+   `spare-upkeep` (carries the abandoned-deletion low-water test; its low-water ask opens the task through `paste.open` with a box
+   requester, because `vetAction` refuses `add_spares` as a proposal), and `probe-rev6` (the owner, with the Anthropic admin key;
+   inactive storage stays off until it passes). Every caller treats a `SpareControl` throw as its own step failure. Known limits:
+   `listAll` is all-or-nothing; the phone page's clearing of values (`src/web/paste.js`) has no test; a value retried after a failed
+   submit that the box already holds answers "duplicate".
    Owner question: Anthropic's "ended" is `inactive`, which is reversible; the recommendation is `archived` plus a probe before
    Anthropic's revoked evidence counts.
 2. Follow-ups: google-jwks review findings m2, m5 and m6 (`briefs/google-jwks.*` outside the repo); the Google fake admits any
@@ -219,7 +223,7 @@ outside the repo.
 - Planted mutants (scratch copies, one `runq` run) stand in for missed red steps.
 - Tests that pin a rule a correct change must break are retired only in their own unit and commit, naming the reason and the behaviour
   pinned, reviewed by the stronger reviewer (owner law S-795): see `retire-oracle-hosts` C1/C2 and `radio-off` C3 in `git log`.
-  Builders never edit pre-existing tests; the next one is `retire-rev6-pins` commit B, with `spare-paste`.
+  Builders never edit pre-existing tests; the last one was `retire-rev6-pins` commit B (`6032d0e`), with `spare-paste`.
 
 ## Gotchas
 
@@ -245,6 +249,10 @@ outside the repo.
 
 ## Recent
 
+- `spare-paste` (`8108efe`..`bf2af6b`): KBOX-69, adding spares in one paste task with several values. `6032d0e` is
+  `retire-rev6-pins` commit B (S-795): the F3 table in `test/key-executors.test.ts` runs over the kinds with an approvals row, and
+  `test/words.test.ts` gains the `add_spares` row. `0d361b1` records the review's rulings in KBOX-69 (a demoted key's submit is
+  refused `pool_class`; a step failure mid-submit keeps what it held). Test count 1976 to 2024.
 - `spare-control`, `spare-watch`, `spare-delete` (`93e59e5`..`34065d6`, one gate for the stack): KBOX-70, KBOX-72 (the port and
   the Anthropic adapter), KBOX-74, with spec clarifications for KBOX-72 and KBOX-74. One pre-existing support file gained optional
   members (`test/support/delete-world.ts`: a vault wrapper, entry overrides; disclosed). Admin-shaped fixtures are built from
