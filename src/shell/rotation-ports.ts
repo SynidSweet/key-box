@@ -42,6 +42,11 @@ export interface PlatformKit {
    * bound to a listed platform key. None: every spare of the platform is held unbound and no listing is made for it.
    */
   readonly bindsSpares?: true;
+  /**
+   * KBOX-72 (P1): the entry declares `spares` and its `unverified` list names none of `spares.holdsInactive`, so the settle job may make a bound
+   * spare inactive. None: every spare of the platform is held live and no status call is made on it.
+   */
+  readonly holdsInactive?: true;
   /** The entry's verify hints (KBOX-40); none: the paste page offers no choice. */
   readonly verifyHints?: readonly string[];
   /**

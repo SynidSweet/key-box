@@ -68,3 +68,18 @@ export function takeOrder(a: Orderable, b: Orderable): number {
 /** KBOX-68, KBOX-71: only a `held` spare is usable, and one expiring inside the key's grace plus 2 days never is. */
 export const usable = (spare: { readonly status: string; readonly expiresAt: number | null }, now: number, graceMs: number): boolean =>
   spare.status === 'held' && (spare.expiresAt === null || spare.expiresAt > now + graceMs + SPARE_MARGIN_MS);
+
+/** KBOX-72: a spare whose state is `unknown` is tried again by the settle job only once its row has stood this long (a status call that went out and was not answered). */
+export const SETTLE_RETRY_MS = 60 * 60 * 1000;
+
+/**
+ * KBOX-72 (P2, P4): a spare the settle job may make inactive, as far as its own row says: `held`, bound (it has a platform key id, which a spare gets
+ * only after the two-way check of KBOX-69 step 6 or the rebind), and its recorded state `active`, or `unknown` for at least `SETTLE_RETRY_MS`.
+ */
+export const settleable = (
+  spare: { readonly status: string; readonly platformKeyId: string | null; readonly platformState: PlatformState; readonly changedAt: number },
+  now: number,
+): boolean =>
+  spare.status === 'held' &&
+  spare.platformKeyId !== null &&
+  (spare.platformState === 'active' || (spare.platformState === 'unknown' && now - spare.changedAt >= SETTLE_RETRY_MS));

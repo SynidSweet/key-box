@@ -92,6 +92,12 @@ export interface SpareStore {
    * `held` and unbound (it changed, or is bound already), left unchanged; `id_live` when the unique live-id index refuses the id, the row left unbound and unchanged.
    */
   rebind(keyref: string, seq: number, to: Rebind): RebindOutcome;
+  /**
+   * KBOX-72 settle step 4: clears the binding of a spare that was bound to the wrong platform key, by one compare-and-set on the platform key id
+   * itself (`platform_key_id = id`), not on the status, so it lands on a `held`, `settling` or `dead` row alike. The expiry goes with the id (an
+   * unbound spare has none). True when the row still held that id.
+   */
+  unbind(keyref: string, seq: number, platformKeyId: string): boolean;
   /** KBOX-71 (c): what the box knows of the spare at its platform, by one compare-and-set on the expected status; true when the row matched. */
   setPlatformState(keyref: string, seq: number, from: Expect, state: PlatformState): boolean;
   /** Every spare in the status, across all keys (their keys may be gone), by key then `seq`: the tick's sweep reads these. */
@@ -227,6 +233,10 @@ export function createSpareStore(db: DatabaseSync, clock: Clock, vault: Vault): 
       });
     },
     transition: (keyref, seq, from, to) => inTransaction(db, () => moveIn(db, clock.now(), keyref, seq, from, to)),
+    unbind: (keyref, seq, platformKeyId) =>
+      inTransaction(db, () =>
+        Number(db.prepare('UPDATE key_spares SET platform_key_id = NULL, expires_at = NULL, changed_at = ? WHERE keyref = ? AND seq = ? AND platform_key_id = ?').run(clock.now(), keyref, seq, platformKeyId).changes) === 1,
+      ),
     setPlatformState: (keyref, seq, from, state) =>
       inTransaction(db, () => {
         const { where, guard } = guardOf(keyref, seq, from);

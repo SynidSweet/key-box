@@ -36,8 +36,12 @@ function revokedOf(entry: PlatformEntry): RevokedProof | undefined {
   return { ...(statuses === undefined ? {} : { statuses }), ...(lister ? { lister: true as const } : {}) };
 }
 
+/** Whether every probe id is proven: none is in the entry's `unverified` list. No ids: false. */
+const spareProbesProven = (entry: PlatformEntry, probes: readonly string[] | undefined): boolean => probes !== undefined && probes.every((probe) => !entry.unverified.includes(probe));
 /** KBOX-72 (P0): a spare may be bound only while none of the entry's `spares.bindsWith` probes is still listed as unverified. */
-const bindsSpares = (entry: PlatformEntry): boolean => entry.spares !== undefined && entry.spares.bindsWith.every((probe) => !entry.unverified.includes(probe));
+const bindsSpares = (entry: PlatformEntry): boolean => spareProbesProven(entry, entry.spares?.bindsWith);
+/** KBOX-72 (P1): spares may be kept inactive only while none of the entry's `spares.holdsInactive` probes is still listed as unverified. */
+const holdsInactive = (entry: PlatformEntry): boolean => spareProbesProven(entry, entry.spares?.holdsInactive);
 
 const kitOf = (entry: PlatformEntry): PlatformKit => ({
   ...(entry.issuer === undefined ? {} : { issuer: entry.issuer }),
@@ -52,6 +56,7 @@ const kitOf = (entry: PlatformEntry): PlatformKit => ({
   ...(entry.retirer === undefined ? {} : { retirer: entry.retirer }),
   ...(entry.spares === undefined ? {} : { spares: entry.spares }),
   ...(bindsSpares(entry) ? { bindsSpares: true as const } : {}),
+  ...(holdsInactive(entry) ? { holdsInactive: true as const } : {}),
   ...(entry.verifyHints === undefined ? {} : { verifyHints: entry.verifyHints }),
   ...(entry.boxKey === undefined ? {} : { boxKey: entry.boxKey }),
   ...(entry.boxKeyPublisher === undefined ? {} : { boxKeyPublisher: entry.boxKeyPublisher }),

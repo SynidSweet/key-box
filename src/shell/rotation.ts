@@ -31,6 +31,7 @@ import { createDeletionStore } from './deletion-store.ts';
 import { createKeyDelete } from './key-delete.ts';
 import type { KeyDelete } from './key-delete.ts';
 import { createSparePaste } from './spare-paste.ts';
+import { createSpareSettle } from './spare-settle.ts';
 import { createSpareStore } from './spare-store.ts';
 import type { SpareStore } from './spare-store.ts';
 import { createRotationStore } from './rotation-store.ts';
@@ -101,7 +102,7 @@ export interface Rotation {
   run(): () => void;
   /**
    * Resolves when the start-up work has ended and every run this process works on has finished or waits for a clock, and the proof watch is not
-   * working (a sweep waiting on its 60 s gap counts as waiting).
+   * working (a sweep waiting on its 60 s gap counts as waiting) and no settle job (KBOX-72) is asked for or running.
    */
   idle(): Promise<void>;
 }
@@ -130,8 +131,10 @@ export function openRotation(deps: RotationDeps): Rotation {
   const deleting = (keyref: string): boolean =>
     ledgers.isOpen(keyref) || deps.approvalRecords.pending('delete_key').some((a) => a.action.kind === 'delete_key' && a.action.keyref === keyref);
   const journal = deps.journal === undefined ? {} : { journal: deps.journal };
+  // KBOX-72: the settle job, asked for by the tick and by a submit that held a value; it keeps bound spares inactive at the platform.
+  const settle = createSpareSettle({ ...deps.source, store, spares, vault: parts.vault, clock: deps.clock, scheduler: deps.scheduler, audit: deps.audit, events: parts.events });
   const sparePaste = createSparePaste({ store, spares, vault: parts.vault, source: deps.source, clock: deps.clock, deleting, ...journal });
-  const paste = createPaste({ db: parts.db, approvers: deps.approvers, clock: deps.clock, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, meta: parts.meta, source: deps.source, orchestrator, store, vault: parts.vault, spares: sparePaste, pool: spares, ...journal });
+  const paste = createPaste({ db: parts.db, approvers: deps.approvers, clock: deps.clock, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, meta: parts.meta, source: deps.source, orchestrator, store, vault: parts.vault, spares: sparePaste, pool: spares, settle, ...journal });
   const deletion = createKeyDelete({ store, ledgers, spares, source: deps.source, vault: parts.vault, meta: parts.meta, approvals: deps.approvalRecords, expireNaming, orchestrator, audit: deps.audit, clock: deps.clock, random: deps.random, ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }) });
   const delivery = { store, vault: parts.vault, audit: deps.audit, events: parts.events, clock: deps.clock };
   const routes = [
@@ -267,6 +270,8 @@ export function openRotation(deps: RotationDeps): Rotation {
     // KBOX-71, KBOX-73 the tick's sweep, each part in its own guard: spares left claimed by ended runs, then the files of settled taken spares.
     scheduled('tick', 'tick_failed', () => sweep.releaseEnded());
     scheduled('tick', 'tick_failed', () => sweep.cleanTaken());
+    // KBOX-72: the settle job is only asked for here (it never runs inside the tick); one already running is joined.
+    scheduled('tick', 'tick_failed', () => settle.start());
     scheduled('tick', 'tick_failed', () => {
       const now = deps.clock.now();
       const waiting = new Set(parts.meta.snapshot().approvals.map((a) => a.slot));
@@ -346,12 +351,14 @@ export function openRotation(deps: RotationDeps): Rotation {
         cancelTick();
         cancelReconcile();
         watch.stop();
+        settle.stop();
         orchestrator.stop();
       };
     },
     async idle() {
       while (inBackground.size > 0) await Promise.all([...inBackground]);
       await watch.idle();
+      await settle.idle();
       await orchestrator.idle();
     },
   };

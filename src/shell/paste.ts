@@ -35,6 +35,7 @@ import type { Vault } from '../ports/vault.ts';
 import type { OneValueAction, PasteAction } from './new-key.ts';
 import { PASTE_FLOOR_BYTES, askVerifier } from './paste-checks.ts';
 import type { SparePaste, ValueOutcome } from './spare-paste.ts';
+import type { SettleStarter } from './spare-settle.ts';
 import type { Orchestrator } from './orchestrator.ts';
 import { kindOfStored, kitFor, rotationSourceOf, storedPlacement, usableSpares, verifierFor } from './rotation-ports.ts';
 import type { PlatformKit, PlatformSource, SparePool } from './rotation-ports.ts';
@@ -80,6 +81,8 @@ export interface PasteDeps {
   readonly spares: SparePaste;
   /** KBOX-71: the keys' spares: a pending rotate_key task offers a usable one in place of the paste. */
   readonly pool: SparePool;
+  /** KBOX-72: a submit that held a value asks for the settle job through this and never waits for it: the request makes no status call. */
+  readonly settle: SettleStarter;
 }
 
 /** KBOX-69: one spare submit's values, or the owner's `finished`. */
@@ -468,7 +471,10 @@ export function createPaste(deps: PasteDeps): Paste {
       const close = (): void => {
         if (results.length > 0) recordSpares(id, keyref, approverId, results);
         // A submit that holds a value leaves the task pending (the owner may paste more) until the pool is full; one that holds none changes nothing.
-        if (results.some((x) => x.outcome === 'held') && deps.spares.inPool(keyref) >= POOL_MAX) settleSpares(id);
+        if (results.some((x) => x.outcome === 'held')) {
+          deps.settle.start();
+          if (deps.spares.inPool(keyref) >= POOL_MAX) settleSpares(id);
+        }
       };
       try {
         for (const [index, value] of body.values.entries()) results.push({ index, ...(await deps.spares.check(keyref, id, value, body.values.slice(0, index))) });
