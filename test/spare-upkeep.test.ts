@@ -345,6 +345,7 @@ async function proofPool(t: Parameters<typeof spareWorld>[0]): Promise<{ s: Spar
         ...fakes.verifier.verifier,
         answerStatus: async (key) => {
           const text = await key.use((bytes) => Promise.resolve(Buffer.from(bytes).toString('utf8')));
+          fakes.verifier.seen.push(text);
           const id = fakes.verifier.owner.get(text);
           return id !== undefined && fakes.control.keys.get(id)?.status === 'active' ? 200 : 401;
         },
@@ -612,19 +613,25 @@ test('KBOX-73 proof: a spare of a key under an open deletion is skipped (the del
   assert.deepEqual(audited(s.w, 'spare.proven'), []);
 });
 
-test('KBOX-73 proof: a row that leaves dead between the two verdicts is neither proven nor deleted again: the second verdict reads the row afresh', async (t) => {
+test('KBOX-73 proof: a row that leaves dead between the two verdicts is neither proven nor deleted again, and the second verdict asks no evidence of it (it reads the row afresh)', async (t) => {
   const { s, keyref } = await proofPool(t);
-  const spare = addBound(s, keyref, 'RR01');
-  die(s, keyref, spare.seq);
+  const kept = addBound(s, keyref, 'RR01');
+  const deleted = addBound(s, keyref, 'RR02');
+  die(s, keyref, kept.seq);
+  die(s, keyref, deleted.seq);
   const { sweep } = await firstHalf(s);
-  // The deletion's own step proves a spare and deletes its file (`retireBatch`, KBOX-74), here between the watch's two verdicts.
-  assert.equal(s.w.rotation.spares.transition(keyref, spare.seq, { status: 'dead' }, { status: 'proven' }), true);
-  s.w.parts.vault.retire(spareRef(keyref), spare.seq);
+  const asked = s.verifier.seen.length;
+  assert.ok(asked >= 2, 'the first verdicts asked the evidence of both');
+  // The deletion's own step proves a spare (`retireBatch`, KBOX-74) and deletes its file after the transaction: here between the watch's two verdicts,
+  // once with the file still there (the crash between the two, which the sweep finishes) and once with it gone.
+  for (const spare of [kept, deleted]) assert.equal(s.w.rotation.spares.transition(keyref, spare.seq, { status: 'dead' }, { status: 'proven' }), true);
+  s.w.parts.vault.retire(spareRef(keyref), deleted.seq);
   s.w.clock.advance(PROOF_GAP_MS);
   await sweep;
-  assert.equal(spareOf(s, keyref, spare.seq).status, 'proven');
-  assert.deepEqual(audited(s.w, 'spare.proven'), [], 'the watch proved nothing: the row had left dead');
-  assert.deepEqual(failedWatches(s), [], 'and asked no evidence of a file that is gone');
+  assert.equal(s.verifier.seen.length, asked, 'no second verdict for a row that is no longer dead');
+  assert.deepEqual(audited(s.w, 'spare.proven'), [], 'the watch proved nothing: both rows had left dead');
+  assert.deepEqual(filesOf(s.w, keyref), [kept.seq], 'and deleted nothing: the leftover file of a proven row is the tick\'s sweep to delete');
+  assert.deepEqual(failedWatches(s), []);
 });
 
 test('KBOX-73 sweep key_gone: the relay itself withholds a key_gone spare\'s value, through lendWorld\'s spares option (the scanner reads rows, not keys)', async (t) => {
