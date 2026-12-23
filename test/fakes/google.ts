@@ -56,6 +56,10 @@ export interface FakeGoogle {
   stsKids(): (string | undefined)[];
   /** The service accounts the federated principal holds Token Creator on. */
   creatorOn(serviceAccounts: readonly string[]): void;
+  /** Impersonating `kbox-wif@<project>` answers 403 `PERMISSION_DENIED`, like an account outside `creatorOn` (default: any `kbox-wif@` account is admitted). */
+  withholdWif(project: string): void;
+  /** With `false` the provider's PATCH answers 403 `PERMISSION_DENIED` naming `iam.workloadIdentityPoolProviders.update` (default: granted). */
+  providerRole(granted: boolean): void;
   /** The permissions a service account holds on its project. */
   holds(serviceAccount: string, permissions: readonly string[]): void;
   /** The next answers of one route, in place of the normal one; `undefined` restores it. */
@@ -115,6 +119,8 @@ export async function fakeGoogle(t: Cleanups, options: FakeGoogleOptions): Promi
   const requests: GoogleRequest[] = [];
   let trusted: readonly TrustedJwk[] = [];
   let creators = new Set<string>();
+  const withheld = new Set<string>();
+  let roleGranted = true;
   const held = new Map<string, readonly string[]>();
   const overrides = new Map<GoogleRoute, Override>();
   const apis = fakeApis();
@@ -168,7 +174,9 @@ export async function fakeGoogle(t: Cleanups, options: FakeGoogleOptions): Promi
 
   const impersonate = (req: GoogleRequest, res: ServerResponse, serviceAccount: string): void => {
     if (!federated.has(bearer(req))) return json(res, 401, { error: { code: 401, message: `Request had invalid authentication credentials: ${bearer(req)}`, status: 'UNAUTHENTICATED' } });
-    if (!creators.has(serviceAccount) && !WIF_ACCOUNT.test(serviceAccount)) return json(res, 403, { error: { code: 403, message: 'Permission iam.serviceAccounts.getAccessToken denied', status: 'PERMISSION_DENIED' } });
+    const wifProject = WIF_ACCOUNT.test(serviceAccount) ? serviceAccount.slice('kbox-wif@'.length).replace(/\.iam\.gserviceaccount\.com$/, '') : undefined;
+    const admitted = creators.has(serviceAccount) || (wifProject !== undefined && !withheld.has(wifProject));
+    if (!admitted) return json(res, 403, { error: { code: 403, message: 'Permission iam.serviceAccounts.getAccessToken denied', status: 'PERMISSION_DENIED' } });
     let body: unknown;
     try {
       body = JSON.parse(req.body);
@@ -217,6 +225,7 @@ export async function fakeGoogle(t: Cleanups, options: FakeGoogleOptions): Promi
     if (!WIF_ACCOUNT.test(account) || scopes.length !== 1 || scopes[0] !== IAM_SCOPE) {
       return json(res, 403, { error: { code: 403, message: 'Permission iam.workloadIdentityPoolProviders.update denied', status: 'PERMISSION_DENIED' } });
     }
+    if (!roleGranted) return json(res, 403, { error: { code: 403, message: 'Permission iam.workloadIdentityPoolProviders.update denied', status: 'PERMISSION_DENIED' } });
     const refused = (): void => json(res, 400, { error: { code: 400, message: 'invalid argument', status: 'INVALID_ARGUMENT' } });
     if (url.searchParams.get('updateMask') !== 'oidc.jwksJson' || [...url.searchParams.keys()].length !== 1) return refused();
     let text: unknown;
@@ -319,6 +328,8 @@ export async function fakeGoogle(t: Cleanups, options: FakeGoogleOptions): Promi
           return typeof kid === 'string' ? kid : undefined;
         }),
     creatorOn: (sas) => void (creators = new Set(sas)),
+    withholdWif: (project) => void withheld.add(project),
+    providerRole: (granted) => void (roleGranted = granted),
     holds: (sa, permissions) => void held.set(sa, permissions),
     override: (route, o) => void (o === undefined ? overrides.delete(route) : overrides.set(route, o)),
     nextAccessToken: (token) => void (planted = token),
