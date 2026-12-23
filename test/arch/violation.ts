@@ -49,6 +49,8 @@ export type ViolationCode =
   | 'keyinfo-read'
   // KBOX-47: RegistryDeps' identityHttp is read only by the box key's JWKS publisher
   | 'identityhttp-read'
+  // KBOX-47 (revision 10): the one adapter client of caller `identity` is main-core's
+  | 'identity-client'
 | 'verifier-read'
   // KBOX-51, KBOX-62, KBOX-55: only the proof watch, a deletion and a box-made revoke retire a generation
   | 'retire-writer'
