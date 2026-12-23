@@ -5,8 +5,11 @@
 // verifier and spare control replaced by the in-memory platform of `test/fakes/spare-inactive-platform.ts`, a TimedClock for every wait.
 // The low-water ask, the tick's sweep parts and the proof of dead spares are `test/spare-upkeep.test.ts`. Values are synthetic (`kbox-test` filler).
 import assert from 'node:assert/strict';
+import { chmodSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { SPARE_NOTICES } from '../src/pure/schemas.ts';
+import { spareRef } from '../src/pure/spares.ts';
 import type { FakeSpareKey } from './fakes/anthropic-keys-admin.ts';
 import { settle, waitUntil } from './kit/index.ts';
 import { seedRetiredKey } from './support/routes-world.ts';
@@ -48,6 +51,20 @@ function hangListing(s: SpareWorld): void {
   s.control.listAll = () => {
     s.control.listings += 1;
     return new Promise(() => undefined);
+  };
+}
+
+/** The audit store failing: the next `times` appends of this action throw, and nothing is written for them. */
+function failAudit(s: SpareWorld, action: string, times = 1): void {
+  const audit = s.w.parts.audit;
+  const real = audit.append.bind(audit);
+  let left = times;
+  audit.append = (event) => {
+    if (event.action === action && left > 0) {
+      left -= 1;
+      throw new Error('the audit store failed');
+    }
+    return real(event);
   };
 }
 
@@ -345,15 +362,98 @@ test('KBOX-73 rebind: a platform key id a live spare already holds is refused by
   await sweep(s);
   assert.deepEqual(spareOf(s, keyref, spare.seq), before);
   assert.deepEqual(audited(s.w, 'spare.bound'), []);
+  assert.deepEqual(failures(s), [], 'the refusal is an answer, not a failure of the check: no failure row');
 });
 
-test('KBOX-73 rebind: a spare that is not held (claimed) or is not unbound is never rebound', async (t) => {
+test('KBOX-73 rebind: a spare that is not held (claimed) is never rebound, and a spare that is bound already is never bound to the other key its value fits', async (t) => {
   const { s, keyref } = await armed(t);
   const claimed = loose(s, keyref, 'EC01');
   assert.ok(s.w.rotation.spares.claim(keyref, 'run_x', HOUR) !== undefined);
-  const before = spareOf(s, keyref, claimed.seq);
+  // Bound to pk_EC02, whose hint no longer fits its value, while another listed key (pk_EC03) does: a rebind would move it.
+  const bound = addBound(s, keyref, 'EC02');
+  relist(s, 'pk_EC02', { hint: 'sk-ant-api03...ZZZZ' });
+  s.control.keys.set('pk_EC03', { id: 'pk_EC03', name: 'the other', hint: hintOf('EC02'), status: 'active', expiresAt: null });
+  const before = [claimed, bound].map((x) => spareOf(s, keyref, x.seq));
   await sweep(s);
-  assert.deepEqual(spareOf(s, keyref, claimed.seq), before);
+  assert.deepEqual([claimed, bound].map((x) => spareOf(s, keyref, x.seq)), before);
+  assert.deepEqual(audited(s.w, 'spare.bound'), []);
+});
+
+test('KBOX-73 rebind: a spare claimed by a take between the listing and the write stays the take\'s: nothing is bound, no audit row', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = loose(s, keyref, 'EC04');
+  duringListing(s, () => assert.equal(s.w.rotation.spares.transition(keyref, spare.seq, { status: 'held' }, { status: 'claimed', runId: 'run_r' }), true));
+  await sweep(s);
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.runId, row.platformKeyId], ['claimed', 'run_r', null]);
+  assert.deepEqual(audited(s.w, 'spare.bound'), []);
+});
+
+test('KBOX-73 rebind: a spare bound by someone else between the listing and the write keeps that binding: the rebind overwrites nothing and writes no audit row', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = loose(s, keyref, 'EC05');
+  duringListing(s, () => assert.equal(s.w.rotation.spares.rebind(keyref, spare.seq, { platformKeyId: 'pk_RACE', platformState: 'active', expiresAt: null }), 'bound'));
+  await sweep(s);
+  assert.equal(spareOf(s, keyref, spare.seq).platformKeyId, 'pk_RACE');
+  assert.deepEqual(audited(s.w, 'spare.bound'), []);
+});
+
+test('KBOX-73 rebind: a spare whose state a settle job changed between the listing and the write is left for the next sweep, not bound over it', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = loose(s, keyref, 'EC06');
+  duringListing(s, () => assert.equal(s.w.rotation.spares.setPlatformState(keyref, spare.seq, { status: 'held' }, 'unknown'), true));
+  await sweep(s);
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.platformKeyId, row.platformState], [null, 'unknown']);
+  assert.deepEqual(audited(s.w, 'spare.bound'), []);
+  await sweep(s);
+  assert.equal(spareOf(s, keyref, spare.seq).platformKeyId, 'pk_EC06', 'the next sweep reads the new row and binds it');
+});
+
+test('KBOX-73 rebind: a value file the vault cannot read (another key\'s spare) fails the two-way check: the spare stays unbound and unchanged', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = loose(s, keyref, 'EC07');
+  const other = seedKey(s.w, { name: 'OTHER', class: 'admin' });
+  const unreadable = addBound(s, other, 'EC08');
+  chmodSync(join(s.w.stateDir, 'vault', ...spareRef(other).split('/'), String(unreadable.seq)), 0o000);
+  const before = spareOf(s, keyref, spare.seq);
+  await sweep(s);
+  assert.deepEqual(spareOf(s, keyref, spare.seq), before);
+  assert.deepEqual(audited(s.w, 'spare.bound'), []);
+});
+
+test('KBOX-73 rebind: a generation file of another key (not a spare file) that fits the same hint is a reverse match: the spare stays unbound and unchanged', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = loose(s, keyref, 'EC09');
+  const other = seedKey(s.w, { name: 'OTHER', class: 'admin' });
+  s.w.parts.vault.put(other, 2, Buffer.from(app('EC09', 'g')));
+  const before = spareOf(s, keyref, spare.seq);
+  await sweep(s);
+  assert.deepEqual(spareOf(s, keyref, spare.seq), before);
+  assert.deepEqual(audited(s.w, 'spare.bound'), []);
+});
+
+test('KBOX-73 rebind: a spare whose binding settle step 4 undid is never bound again, over several sweeps and ticks, and no status call is made on its key again', async (t) => {
+  const { s, keyref } = await armed(t);
+  // The value belongs to pk_REAL, a key in use (its hint fits nothing); pk_EQ01's hint fits the value, so the box binds the wrong key.
+  plant(s, 'EQ01');
+  s.control.keys.set('pk_REAL', { id: 'pk_REAL', name: 'in use', hint: 'sk-ant-api03...ZZZZ', status: 'active', expiresAt: null });
+  s.verifier.owner.set(app('EQ01'), 'pk_REAL');
+  const spare = addSpare(s, keyref, 'EQ01');
+  await settleByTick(s);
+  const undone = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([undone.status, undone.platformKeyId, undone.expiresAt], ['held', null, null], 'step 4 gave the binding up');
+  assert.equal(undone.bindUndoneAt, s.w.clock.now(), 'and the row says when');
+  const calls = s.control.calls.length;
+  for (let day = 0; day < 3; day += 1) {
+    s.w.clock.advance(DAY);
+    await sweep(s);
+    await settleByTick(s);
+    assert.equal(spareOf(s, keyref, spare.seq).platformKeyId, null, `sweep ${day + 1}`);
+  }
+  assert.deepEqual(audited(s.w, 'spare.bound'), []);
+  assert.equal(s.control.calls.length, calls, 'pk_EQ01 is not switched off again');
+  assert.equal(notices(s.w, 'spare_bind_undone'), 1, 'one notice, not one a day');
 });
 
 test('KBOX-73 rebind: while any bindsWith probe is UNVERIFIED no listing call is made for an unbound spare, and nothing changes', async (t) => {
@@ -495,6 +595,194 @@ test('KBOX-73 a sweep still running is joined, not doubled: two runs, one listin
   const second = sweep(s);
   await Promise.all([first, second]);
   assert.equal(s.control.listings, 1);
+});
+
+// --- the rulings of the review: writes compare on what was read ------------------------------------------------------------------------
+
+test('KBOX-73 a settle job that made a spare inactive between the listing and the write has its state kept: the stale listing does not overwrite it, and the next tick does not kill the spare', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = addBound(s, keyref, 'DM01');
+  recordState(s, spare, 'unknown');
+  const { spares } = s.w.rotation;
+  duringListing(s, () => {
+    // What the settle job's steps leave: inactive at the platform and in the row, the spare held again.
+    relist(s, 'pk_DM01', { status: 'inactive' });
+    assert.equal(spares.transition(keyref, spare.seq, { status: 'held' }, { status: 'settling' }), true);
+    assert.equal(spares.setPlatformState(keyref, spare.seq, { status: 'settling' }, 'inactive'), true);
+    assert.equal(spares.transition(keyref, spare.seq, { status: 'settling' }, { status: 'held' }), true);
+  });
+  await sweep(s);
+  assert.deepEqual(stateOf(s, keyref, spare.seq), ['held', 'inactive'], 'as the job wrote it');
+  await settleByTick(s);
+  assert.deepEqual(stateOf(s, keyref, spare.seq), ['held', 'inactive'], 'and not killed by step 0 of the next job');
+  assert.deepEqual(deadAudits(s), []);
+});
+
+test('KBOX-73 a take that activated a spare and returned it between the listing and the write leaves the row as the take wrote it, with no false spare_switched_on', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = addBound(s, keyref, 'DM02');
+  recordState(s, spare, 'inactive');
+  const { spares } = s.w.rotation;
+  duringListing(s, () => {
+    assert.equal(spares.claim(keyref, 'run_t', HOUR)?.seq, spare.seq);
+    assert.equal(spares.setPlatformState(keyref, spare.seq, { status: 'claimed', runId: 'run_t' }, 'active'), true);
+    assert.equal(spares.transition(keyref, spare.seq, { status: 'claimed', runId: 'run_t' }, { status: 'held' }), true);
+  });
+  await sweep(s);
+  await finish(s);
+  assert.deepEqual(stateOf(s, keyref, spare.seq), ['held', 'active']);
+  assert.equal(notices(s.w, 'spare_switched_on'), 0);
+  assert.deepEqual(s.control.arrived, [], 'no job was asked for');
+});
+
+test('KBOX-73 a binding that settle step 4 undid between the listing and the write is not given the listed expiry of the id it no longer has', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = addBound(s, keyref, 'DM03');
+  relist(s, 'pk_DM03', { expiresAt: s.w.clock.now() + 30 * DAY });
+  duringListing(s, () => assert.equal(s.w.rotation.spares.unbind(keyref, spare.seq, 'pk_DM03'), true));
+  await sweep(s);
+  const row = spareOf(s, keyref, spare.seq);
+  assert.deepEqual([row.status, row.platformKeyId, row.expiresAt], ['held', null, null], 'an unbound spare has no expiry: the listed one of its old id is not written');
+});
+
+test('KBOX-73 the verifier\'s verdict on a live spare whose state changed while it was asked is not written: the spare is not killed, no notice', async (t) => {
+  const s = await spareWorld(t, { proven: ALL_SIX });
+  const { keyref, seqs } = stripeSpares(s, 'PAY', 1);
+  const seq = seqs[0] ?? 0;
+  s.stripeVerifier.script.push(() => {
+    assert.equal(s.w.rotation.spares.setPlatformState(keyref, seq, { status: 'held' }, 'unknown'), true);
+    return 'rejected';
+  });
+  await sweep(s);
+  assert.deepEqual(stateOf(s, keyref, seq), ['held', 'unknown']);
+  assert.deepEqual(deadAudits(s), []);
+  assert.equal(notices(s.w, 'spare_dead'), 0);
+});
+
+// --- the rulings of the review: an outside mark lasts until its inactive call ---------------------------------------------------------
+
+test('KBOX-73 an outside mark survives the end of a job that did not reach the spare: the later job that switches it off audits outside: true', async (t) => {
+  const { s, keyref } = await armed(t);
+  plant(s, 'DN01');
+  const outside = addSpare(s, keyref, 'DN01', { platformState: 'inactive' });
+  const other = addBound(s, keyref, 'DN02');
+  await sweep(s);
+  // The job the check asked for has not begun. The take claims the outside spare, so the job works on the other one only and ends.
+  assert.equal(s.w.rotation.spares.transition(keyref, outside.seq, { status: 'held' }, { status: 'claimed', runId: 'run_n' }), true);
+  await finish(s);
+  assert.deepEqual(s.control.calls.map((c) => `${c.to} ${c.id}`), ['inactive pk_DN02']);
+  assert.equal(s.w.rotation.spares.transition(keyref, outside.seq, { status: 'claimed', runId: 'run_n' }, { status: 'held' }), true);
+  await settleByTick(s);
+  assert.deepEqual(
+    audited(s.w, 'spare.state_set').map((e) => `${e.detail['seq']} ${e.detail['to']} ${e.detail['outside']}`),
+    [`${other.seq} inactive false`, `${outside.seq} inactive true`],
+  );
+});
+
+test('KBOX-73 an outside mark survives a check with no job to ask for: the next job that switches the spare off audits outside: true', async (t) => {
+  const { s, keyref } = await armed(t);
+  plant(s, 'DN03');
+  const outside = addSpare(s, keyref, 'DN03', { platformState: 'inactive' });
+  // The master goes away once the listing is read, so no job qualifies when the check asks for one.
+  duringListing(s, () => {
+    s.master.mode = 'none';
+  });
+  await sweep(s);
+  assert.equal(s.control.arrived.length, 0);
+  s.master.mode = 'one';
+  await settleByTick(s);
+  assert.deepEqual(
+    audited(s.w, 'spare.state_set').map((e) => `${e.detail['seq']} ${e.detail['to']} ${e.detail['outside']}`),
+    [`${outside.seq} inactive true`],
+  );
+});
+
+// --- the rulings of the review: one spare's failure stops only that spare -----------------------------------------------------------
+
+test('KBOX-73 one bound spare whose write throws is audited pool_check_failed and the key\'s other spares are still checked', async (t) => {
+  const { s, keyref } = await armed(t);
+  const first = addBound(s, keyref, 'DO01', { status: 'expired' });
+  const second = addBound(s, keyref, 'DO02', { status: 'archived' });
+  failAudit(s, 'spare.dead');
+  await sweep(s);
+  assert.deepEqual([spareOf(s, keyref, first.seq).status, spareOf(s, keyref, second.seq).status], ['dead', 'dead']);
+  assert.deepEqual(deadAudits(s), [{ seq: second.seq, code: 'archived' }]);
+  assert.deepEqual(failures(s), [{ run_id: 'pool', code: 'pool_check_failed' }]);
+});
+
+test('KBOX-73 one rebind candidate whose audit throws is audited pool_check_failed and the key\'s other candidates are still rebound', async (t) => {
+  const { s, keyref } = await armed(t);
+  const first = loose(s, keyref, 'DO03');
+  const second = loose(s, keyref, 'DO04');
+  failAudit(s, 'spare.bound');
+  await sweep(s);
+  assert.deepEqual([first, second].map((x) => spareOf(s, keyref, x.seq).platformKeyId), ['pk_DO03', 'pk_DO04']);
+  assert.deepEqual(audited(s.w, 'spare.bound').map((e) => e.detail), [{ seq: second.seq }]);
+  assert.deepEqual(failures(s), [{ run_id: 'pool', code: 'pool_check_failed' }]);
+});
+
+test('KBOX-73 a live spare\'s death whose audit row throws is counted first: its spare_dead notice is still sent', async (t) => {
+  const s = await spareWorld(t, { proven: ALL_SIX });
+  const { keyref, seqs } = stripeSpares(s, 'PAY', 1);
+  s.stripeVerifier.script.push('rejected');
+  failAudit(s, 'spare.dead');
+  await sweep(s);
+  assert.deepEqual(seqs.map((q) => spareOf(s, keyref, q).status), ['dead']);
+  assert.equal(notices(s.w, 'spare_dead'), 1);
+  assert.deepEqual(failures(s), [{ run_id: 'pool', code: 'pool_check_failed' }]);
+});
+
+// --- the rulings of the review: the sweep's edges ------------------------------------------------------------------------------------
+
+test('KBOX-73 stop() while the sweep waits on the listing: no spare is written afterwards, and no later key is checked', async (t) => {
+  const { s, keyref } = await armed(t);
+  const first = addBound(s, keyref, 'DP01', { status: 'expired' });
+  const second = addBound(s, keyref, 'DP02', { status: 'expired' });
+  const other = seedKey(s.w, { name: 'OTHER', class: 'admin' });
+  const third = addBound(s, other, 'DP03', { status: 'expired' });
+  const before = [first, second].map((x) => spareOf(s, keyref, x.seq));
+  duringListing(s, () => s.w.rotation.daily.stop());
+  await sweep(s);
+  assert.deepEqual([first, second].map((x) => spareOf(s, keyref, x.seq)), before);
+  assert.equal(spareOf(s, other, third.seq).status, 'held');
+  assert.deepEqual(deadAudits(s), []);
+});
+
+test('KBOX-73 a key being deleted is skipped: nothing is listed for it and nothing changes, while another key is checked', async (t) => {
+  const { s, keyref } = await armed(t);
+  const spare = addBound(s, keyref, 'DQ01', { status: 'expired' });
+  s.w.parts.db.exec(`INSERT INTO key_deletions (approval_id, keyref, platform, run_id, opened_at) VALUES ('apr_deleting', '${keyref}', 'anthropic', 'run_deleting', ${s.w.clock.now()})`);
+  const before = spareOf(s, keyref, spare.seq);
+  await sweep(s);
+  assert.equal(s.control.listings, 0);
+  assert.deepEqual(spareOf(s, keyref, spare.seq), before);
+  const other = seedKey(s.w, { name: 'OTHER', class: 'admin' });
+  const checked = addBound(s, other, 'DQ02', { status: 'expired' });
+  await sweep(s);
+  assert.equal(spareOf(s, other, checked.seq).deadCode, 'expired', 'control: a key not being deleted is checked');
+  assert.deepEqual(spareOf(s, keyref, spare.seq), before);
+});
+
+test('KBOX-73 the next daily run after one whose listing failed does its work: the failed sweep is audited and does not stand for the next', async (t) => {
+  const { s, keyref } = await armed(t, BINDS_ONLY);
+  const spare = addBound(s, keyref, 'DR01');
+  const at = s.w.clock.now() + 60 * DAY;
+  relist(s, 'pk_DR01', { expiresAt: at });
+  const real = s.control.listAll.bind(s.control);
+  let failing = true;
+  s.control.listAll = (master) => {
+    if (!failing) return real(master);
+    failing = false;
+    return Promise.reject(new Error('the platform failed'));
+  };
+  const stop = s.w.rotation.run();
+  t.after(stop);
+  await s.w.rotation.idle();
+  assert.deepEqual(failures(s), [{ run_id: 'pool', code: 'pool_check_failed' }]);
+  assert.equal(spareOf(s, keyref, spare.seq).expiresAt, null, 'the failed sweep wrote nothing');
+  s.w.clock.advance(DAY);
+  await s.w.rotation.idle();
+  assert.equal(spareOf(s, keyref, spare.seq).expiresAt, at, 'the next daily run listed and wrote the expiry');
 });
 
 // --- no value anywhere ----------------------------------------------------------------------------------------------------------------
