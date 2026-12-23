@@ -235,7 +235,7 @@ export function setterOf(issuer: Issuer | undefined): SetValue | undefined {
   return (value, at, master) => set.call(issuer, value, at, master);
 }
 
-/** A generation the vault no longer lends (retired, never stored) as a result: the caller decides what its absence means. */
+/** A generation the vault does not lend (retired, never stored, or unreadable: every caller fails closed on it) as a result: the caller decides what that means. */
 export function tryLend(vault: Pick<Vault, 'lend'>, keyref: string, gen: number): { readonly ok: true; readonly value: Lent } | { readonly ok: false } {
   try {
     return { ok: true, value: vault.lend(keyref, gen) };

@@ -1,7 +1,8 @@
 // KBOX-4: the vault on disk, one file per generation: <root>/<ref>/<gen>, mode 0600 in 0700 directories.
-import { chmodSync, closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { join } from 'node:path';
+import { isAbsence } from '../pure/absence.ts';
 import { VaultError, osErrorCode } from '../pure/errors.ts';
 import { makeLent } from '../pure/lent.ts';
 import type { KeyRef, Lent } from '../ports/types.ts';
@@ -84,7 +85,12 @@ export function createFileVault(root: string, ops: VaultFsOps = { rename: rename
 
     lend(ref: KeyRef, gen: number): Lent {
       const { file } = place(ref, gen);
-      if (!existsSync(file)) throw new VaultError('unknown_key');
+      try {
+        statSync(file);
+      } catch (error) {
+        // Only a file that is not there is unknown; a fault (a permission error, EIO, a symlink loop) is never absence.
+        throw isAbsence(osErrorCode(error)) ? new VaultError('unknown_key') : new VaultError('read_failed', osErrorCode(error));
+      }
       return makeLent(`${ref}:${gen}`, () => {
         try {
           return readFileSync(file);
