@@ -22,6 +22,8 @@ async function versionThree(t: Parameters<typeof tempDir>[0]): Promise<string> {
   return path;
 }
 
+// The newest-version pin moved to test/migrations-v5.test.ts (META_MIGRATIONS.length 5) with migration 5 (key_spares.bind_undone_at, KBOX-73);
+// a version-3 file now reaches that newest version, so the checks below compare with META_MIGRATIONS.length and with the columns migration 5 adds.
 test('KBOX-56 KBOX-68 a version-3 meta.db reaches version 4 with every row kept and an empty key_spares with the spec columns', async (t) => {
   const path = await versionThree(t);
   const db = openMetaDatabase(path, seededRandom(1));
