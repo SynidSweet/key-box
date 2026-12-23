@@ -201,12 +201,18 @@ export async function post(path) {
   return answerOf(await fetch(path, { method: 'POST', credentials: 'same-origin' }));
 }
 
-/** The answer's JSON body, or the box's error as a rejection. @param {Response} reply @returns {Promise<unknown>} */
+/**
+ * The answer's JSON body, or the box's error as a rejection: the Error carries the box's message, and, when the answer names one, the
+ * refusal's code (`error.detail.code`) as its `code`, for a page that has words for it.
+ * @param {Response} reply @returns {Promise<unknown>}
+ */
 async function answerOf(reply) {
   const json = /** @type {unknown} */ (await reply.json());
   if (reply.ok) return json;
-  const error = /** @type {{ error?: { message?: unknown } }} */ (typeof json === 'object' && json !== null ? json : {}).error;
-  throw new Error(typeof error?.message === 'string' ? error.message : `The box answered ${reply.status}.`);
+  const error = /** @type {{ error?: { message?: unknown, detail?: { code?: unknown } } }} */ (typeof json === 'object' && json !== null ? json : {}).error;
+  const failure = new Error(typeof error?.message === 'string' ? error.message : `The box answered ${reply.status}.`);
+  const code = error?.detail?.code;
+  throw typeof code === 'string' ? Object.assign(failure, { code }) : failure;
 }
 
 /** A fresh single-use nonce for a view, a signed operation or a registration. @param {'view' | 'op' | 'register'} purpose */

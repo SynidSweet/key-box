@@ -50,6 +50,18 @@ function chosenHint() {
   return byId('hint-row').hidden || value === '' ? {} : { verify_hint: value };
 }
 
+/** The page's words for a refusal code the owner can act on; any other code keeps its display (the code, or the box's message). */
+const REFUSAL_WORDS = /** @type {Record<string, string>} */ ({ duplicate: 'Already in the box: not added again.' });
+
+/** @param {unknown} code @returns {string | undefined} */
+const wordsFor = (code) => (typeof code === 'string' && Object.hasOwn(REFUSAL_WORDS, code) ? REFUSAL_WORDS[code] : undefined);
+
+/** A failed send as the page shows it: the page's words when the box refused with a code it has words for, else the failure itself. @param {unknown} error */
+function inWords(error) {
+  const words = wordsFor(error instanceof Error ? /** @type {{ code?: unknown }} */ (error).code : undefined);
+  return words === undefined ? error : new Error(words);
+}
+
 /** The id of the task this page is for: the fragment of its address. */
 const pasteId = () => browser().location.hash.slice(1);
 
@@ -101,7 +113,7 @@ byId('send').addEventListener('click', () => {
       byId('value').value = '';
       notifier.say('Stored. The key is in the box.');
     } catch (error) {
-      notifier.failed(error);
+      notifier.failed(inWords(error));
     }
   })();
 });
@@ -176,7 +188,7 @@ function withProof(send) {
       const n = fromB64u(task.nonce_b64);
       await send(task, await prove(n, await pasteChallenge(task.paste_id, fromB64u(task.digest_b64), n)));
     } catch (error) {
-      notifier.failed(error);
+      notifier.failed(inWords(error));
     }
   })();
 }
@@ -192,7 +204,7 @@ byId('send-spares').addEventListener('click', () => {
       const field = filled[result.index];
       if (field === undefined) continue;
       if (result.outcome === 'held') field.input.value = '';
-      field.reason.textContent = result.outcome === 'held' ? '' : ` Not kept: ${result.code ?? 'refused'}`;
+      field.reason.textContent = result.outcome === 'held' ? '' : ` ${wordsFor(result.code) ?? `Not kept: ${result.code ?? 'refused'}`}`;
     }
     // The page's words now say how many the task holds; a task the full pool settled is gone, and the failure says so.
     show(await load());
