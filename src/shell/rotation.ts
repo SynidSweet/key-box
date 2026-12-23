@@ -31,6 +31,8 @@ import { createDeletionStore } from './deletion-store.ts';
 import { createKeyDelete } from './key-delete.ts';
 import type { KeyDelete } from './key-delete.ts';
 import { createSparePaste } from './spare-paste.ts';
+import { createSpareDaily } from './spare-daily.ts';
+import type { SpareDaily } from './spare-daily.ts';
 import { createSpareSettle } from './spare-settle.ts';
 import { createSpareStore } from './spare-store.ts';
 import type { SpareStore } from './spare-store.ts';
@@ -52,9 +54,9 @@ const AFTER_REFUSAL_MS = 7 * 24 * HOUR_MS;
 /** One that expired unanswered, for this long after the expiry (KBOX-52). */
 const AFTER_EXPIRY_MS = 24 * HOUR_MS;
 /** The fixed codes a failed part of the schedule is audited with (`rotation.drive_failed`). */
-type ScheduleFault = 'tick_failed' | 'resume_failed' | 'reconcile_failed' | 'watch_failed';
+type ScheduleFault = 'tick_failed' | 'resume_failed' | 'reconcile_failed' | 'watch_failed' | 'pool_check_failed';
 /** The part of the schedule each code names, recorded as the audit row's `run_id`. */
-const PART_OF: Readonly<Record<ScheduleFault, string>> = { tick_failed: 'tick', resume_failed: 'resume', reconcile_failed: 'reconcile', watch_failed: 'watch' };
+const PART_OF: Readonly<Record<ScheduleFault, string>> = { tick_failed: 'tick', resume_failed: 'resume', reconcile_failed: 'reconcile', watch_failed: 'watch', pool_check_failed: 'pool' };
 
 export interface RotationDeps {
   readonly parts: CoreParts;
@@ -83,6 +85,8 @@ export interface Rotation {
   readonly reconciler: Reconciler;
   /** KBOX-51 step 10 as amended: the proof watch, the one exit from `grace` for a rotated generation. */
   readonly watch: ProofWatch;
+  /** KBOX-73: the daily pool check, its own background job after each daily reconcile (and the start-up one), like the proof watch. */
+  readonly daily: SpareDaily;
   readonly paste: Paste;
   /** KBOX-62: the deletion's check, executor, page facts and start-up settle (its executor is also in `executors`). */
   readonly deletion: KeyDelete;
@@ -95,14 +99,14 @@ export interface Rotation {
   tick(): void;
   /**
    * Starts rotation without waiting on any port (review N4): arms the hourly tick and the daily reconcile, and in the background resumes
-   * unfinished runs, then reconciles, then ticks, each audited when it fails. The proof watch sweeps as its own job after the start-up tick and
+   * unfinished runs, then reconciles, then ticks, each audited when it fails. The proof watch and the daily pool check (KBOX-73) each sweep as their own job after the start-up tick and
    * after each daily reconcile is re-armed, so a platform call that never answers holds back nothing else. Returns the stop, which also stops
    * the orchestrator's run timers and the watch; start-up work not begun when it is called is not begun.
    */
   run(): () => void;
   /**
    * Resolves when the start-up work has ended and every run this process works on has finished or waits for a clock, and the proof watch is not
-   * working (a sweep waiting on its 60 s gap counts as waiting) and no settle job (KBOX-72) is asked for or running.
+   * working (a sweep waiting on its 60 s gap counts as waiting) and no settle job (KBOX-72) is asked for or running, and no daily pool check sweep (KBOX-73) is running.
    */
   idle(): Promise<void>;
 }
@@ -133,6 +137,8 @@ export function openRotation(deps: RotationDeps): Rotation {
   const journal = deps.journal === undefined ? {} : { journal: deps.journal };
   // KBOX-72: the settle job, asked for by the tick and by a submit that held a value; it keeps bound spares inactive at the platform.
   const settle = createSpareSettle({ ...deps.source, store, spares, vault: parts.vault, clock: deps.clock, scheduler: deps.scheduler, audit: deps.audit, events: parts.events });
+  // KBOX-73: the daily pool check; it tells the settle job of a spare switched on outside the box.
+  const daily = createSpareDaily({ ...deps.source, store, spares, vault: parts.vault, deleting, clock: deps.clock, audit: deps.audit, events: parts.events, settle, ...journal });
   const sparePaste = createSparePaste({ store, spares, vault: parts.vault, source: deps.source, clock: deps.clock, deleting, ...journal });
   const paste = createPaste({ db: parts.db, approvers: deps.approvers, clock: deps.clock, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, meta: parts.meta, source: deps.source, orchestrator, store, vault: parts.vault, spares: sparePaste, pool: spares, settle, ...journal });
   const deletion = createKeyDelete({ store, ledgers, spares, source: deps.source, vault: parts.vault, meta: parts.meta, approvals: deps.approvalRecords, expireNaming, orchestrator, audit: deps.audit, clock: deps.clock, random: deps.random, ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }) });
@@ -290,7 +296,7 @@ export function openRotation(deps: RotationDeps): Rotation {
   };
 
   /** The start-up and daily work that awaits ports: a throw is audited and the start or the loop goes on. */
-  const scheduledAsync = async (subject: 'resume' | 'reconcile' | 'watch', code: ScheduleFault, work: () => Promise<void>): Promise<void> => {
+  const scheduledAsync = async (subject: 'resume' | 'reconcile' | 'watch' | 'pool', code: ScheduleFault, work: () => Promise<void>): Promise<void> => {
     try {
       await work();
     } catch {
@@ -304,6 +310,7 @@ export function openRotation(deps: RotationDeps): Rotation {
     orchestrator,
     reconciler,
     watch,
+    daily,
     paste,
     deletion,
     pageFacts,
@@ -314,9 +321,12 @@ export function openRotation(deps: RotationDeps): Rotation {
       let stopped = false;
       let cancelTick = (): void => undefined;
       let cancelReconcile = (): void => undefined;
-      // Its own job, never awaited by another and never in `inBackground`: a sweep still running is joined, not doubled (ruling 4).
+      // Each its own job, never awaited by another and never in `inBackground`: a sweep still running is joined, not doubled (ruling 4). The proof watch
+      // and the daily pool check (KBOX-73) both start after a reconcile; a platform call of one that never answers holds back neither the other nor a reconcile.
       const sweep = (): void => {
-        if (!stopped) void scheduledAsync('watch', 'watch_failed', () => watch.run());
+        if (stopped) return;
+        void scheduledAsync('watch', 'watch_failed', () => watch.run());
+        void scheduledAsync('pool', 'pool_check_failed', () => daily.run());
       };
       const loopTick = (): void => {
         if (stopped) return;
@@ -351,6 +361,7 @@ export function openRotation(deps: RotationDeps): Rotation {
         cancelTick();
         cancelReconcile();
         watch.stop();
+        daily.stop();
         settle.stop();
         orchestrator.stop();
       };
@@ -358,6 +369,7 @@ export function openRotation(deps: RotationDeps): Rotation {
     async idle() {
       while (inBackground.size > 0) await Promise.all([...inBackground]);
       await watch.idle();
+      await daily.idle();
       await settle.idle();
       await orchestrator.idle();
     },

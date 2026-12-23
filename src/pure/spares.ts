@@ -83,3 +83,32 @@ export const settleable = (
   spare.status === 'held' &&
   spare.platformKeyId !== null &&
   (spare.platformState === 'active' || (spare.platformState === 'unknown' && now - spare.changedAt >= SETTLE_RETRY_MS));
+
+/** KBOX-73: a bound spare's key as the platform lists it, and what the box records of the spare: the parts the daily check compares. */
+export interface ListedState {
+  readonly status: 'active' | 'inactive' | 'archived' | 'expired';
+  readonly expiresAt: number | null;
+}
+
+/**
+ * What the daily check does with one bound spare, from its listing (KBOX-73, in the spec's order): `expiresAt` the listed expiry when it differs;
+ * `dies` the dead code (listed `expired` or `archived`, absent from a complete listing, or listed `inactive` while recorded `active` and P1 does not
+ * hold); `state` the state to record (a recorded `unknown` takes the listed one, then the rules read what is recorded; listed `inactive` while
+ * recorded `active` under P1; listed `active` while recorded `inactive`); `switchedOn` the last of those, which the box undoes through the settle job.
+ */
+export interface BoundPlan {
+  readonly expiresAt?: number | null;
+  readonly dies?: DeadCode;
+  readonly state?: PlatformState;
+  readonly switchedOn: boolean;
+}
+
+export function planBound(spare: { readonly platformState: PlatformState; readonly expiresAt: number | null }, listed: ListedState | undefined, holdsInactive: boolean): BoundPlan {
+  if (listed === undefined) return { dies: 'absent', switchedOn: false };
+  const expiry = listed.expiresAt === spare.expiresAt ? {} : { expiresAt: listed.expiresAt };
+  if (listed.status === 'expired' || listed.status === 'archived') return { ...expiry, dies: listed.status, switchedOn: false };
+  if (spare.platformState === 'unknown') return { ...expiry, state: listed.status, switchedOn: false };
+  if (listed.status === 'active' && spare.platformState === 'inactive') return { ...expiry, state: 'active', switchedOn: true };
+  if (listed.status === 'inactive' && spare.platformState === 'active') return holdsInactive ? { ...expiry, state: 'inactive', switchedOn: false } : { ...expiry, dies: 'inactive_outside', switchedOn: false };
+  return { ...expiry, switchedOn: false };
+}

@@ -98,6 +98,8 @@ export interface SpareStore {
    * unbound spare has none). True when the row still held that id.
    */
   unbind(keyref: string, seq: number, platformKeyId: string): boolean;
+  /** KBOX-73 (the daily check): the expiry the platform lists for the spare's key (null: none), by one compare-and-set on the expected status; true when the row matched. */
+  refreshExpiry(keyref: string, seq: number, from: Expect, expiresAt: number | null): boolean;
   /** KBOX-71 (c): what the box knows of the spare at its platform, by one compare-and-set on the expected status; true when the row matched. */
   setPlatformState(keyref: string, seq: number, from: Expect, state: PlatformState): boolean;
   /** Every spare in the status, across all keys (their keys may be gone), by key then `seq`: the tick's sweep reads these. */
@@ -237,6 +239,11 @@ export function createSpareStore(db: DatabaseSync, clock: Clock, vault: Vault): 
       inTransaction(db, () =>
         Number(db.prepare('UPDATE key_spares SET platform_key_id = NULL, expires_at = NULL, changed_at = ? WHERE keyref = ? AND seq = ? AND platform_key_id = ?').run(clock.now(), keyref, seq, platformKeyId).changes) === 1,
       ),
+    refreshExpiry: (keyref, seq, from, expiresAt) =>
+      inTransaction(db, () => {
+        const { where, guard } = guardOf(keyref, seq, from);
+        return Number(db.prepare(`UPDATE key_spares SET expires_at = ?, changed_at = ? WHERE ${where}`).run(expiresAt, clock.now(), ...guard).changes) === 1;
+      }),
     setPlatformState: (keyref, seq, from, state) =>
       inTransaction(db, () => {
         const { where, guard } = guardOf(keyref, seq, from);

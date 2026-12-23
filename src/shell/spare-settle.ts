@@ -27,9 +27,17 @@ import type { Spare, SpareStore } from './spare-store.ts';
 export interface SettleStarter {
   /**
    * Asks for a settle job and returns at once; a job already asked for or running is joined. Never throws and never waits for the platform: a store
-   * that fails while it looks for a target is audited `settle_failed`, and no job is asked for.
+   * that fails while it looks for a target is audited `settle_failed`, and no job is asked for. `outside` names spares the platform lists as
+   * switched on that the box recorded inactive (KBOX-73's daily check): the job's `inactive` call for each is audited `outside: true`. The marks
+   * last until the job that was asked for ends.
    */
-  start(): void;
+  start(outside?: readonly SpareRef[]): void;
+}
+
+/** A spare by its key and number. */
+export interface SpareRef {
+  readonly keyref: string;
+  readonly seq: number;
 }
 
 export interface SpareSettle extends SettleStarter {
@@ -115,6 +123,9 @@ class Carried {
 export function createSpareSettle(deps: SpareSettleDeps): SpareSettle {
   const { spares } = deps;
   const now = (): number => deps.clock.now();
+  const refKey = (ref: SpareRef): string => `${ref.keyref}\n${ref.seq}`;
+  /** The spares the daily check found switched on outside the box (KBOX-73), by `refKey`, until the job that was asked for ends. */
+  const outsideCases = new Set<string>();
   const sleep = (ms: number): Promise<void> =>
     new Promise((resolve) => {
       deps.scheduler.after(ms, resolve);
@@ -162,7 +173,8 @@ export function createSpareSettle(deps: SpareSettleDeps): SpareSettle {
   /** One status call, audited as it is answered (`spare.state_set`, never a value); an audit write that throws is carried, never in the way of what follows. */
   async function setStatus(t: Target, to: 'active' | 'inactive', carried: Carried): Promise<SpareStatusOutcome> {
     const outcome = await t.control.setStatus(t.id, to, t.master);
-    carried.write(() => deps.audit.append({ action: 'spare.state_set', subject: t.spare.keyref, at: now(), detail: { seq: t.spare.seq, to, outcome, outside: false } }));
+    const outside = to === 'inactive' && outsideCases.has(refKey(t.spare));
+    carried.write(() => deps.audit.append({ action: 'spare.state_set', subject: t.spare.keyref, at: now(), detail: { seq: t.spare.seq, to, outcome, outside } }));
     return outcome;
   }
 
@@ -288,7 +300,7 @@ export function createSpareSettle(deps: SpareSettleDeps): SpareSettle {
   /** The next held spare that meets P1 to P4 now and this job has not tried. */
   function next(tried: ReadonlySet<string>): Target | undefined {
     for (const spare of spares.inStatus('held')) {
-      if (tried.has(`${spare.keyref}\n${spare.seq}`)) continue;
+      if (tried.has(refKey(spare))) continue;
       const target = targetOf(spare);
       if (target !== undefined) return target;
     }
@@ -304,7 +316,7 @@ export function createSpareSettle(deps: SpareSettleDeps): SpareSettle {
     while (!stopped) {
       const t = next(tried);
       if (t === undefined) return;
-      tried.add(`${t.spare.keyref}\n${t.spare.seq}`);
+      tried.add(refKey(t.spare));
       await settleOne(t);
     }
   }
@@ -320,15 +332,21 @@ export function createSpareSettle(deps: SpareSettleDeps): SpareSettle {
   }
 
   return {
-    start() {
-      if (stopped || running !== undefined) return;
+    start(outside = []) {
+      if (stopped) return;
+      for (const ref of outside) outsideCases.add(refKey(ref));
+      if (running !== undefined) return;
       // Nothing to settle now (the usual tick, and every platform without inactive storage): no job is asked for.
-      if (!wanted()) return;
+      if (!wanted()) {
+        outsideCases.clear();
+        return;
+      }
       // The job begins in a timer of zero, never inside the caller: a request or a tick makes no status call itself.
       running = new Promise<void>((done) => {
         deps.scheduler.after(0, () => {
           const finished = (): void => {
             running = undefined;
+            outsideCases.clear();
             done();
           };
           if (stopped) return finished();
