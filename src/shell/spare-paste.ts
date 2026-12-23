@@ -7,15 +7,15 @@ import type { ListedSpareKey } from '../ports/issuer.ts';
 import type { Vault } from '../ports/vault.ts';
 import { matchesShape } from '../pure/class.ts';
 import { ApiError, VaultError } from '../pure/errors.ts';
-import { hintMatches } from '../pure/key-hint.ts';
 import { shapeOfKey } from '../pure/platform-shape.ts';
 import { IN_POOL, POOL_MAX, SPARE_MARGIN_MS } from '../pure/spares.ts';
-import { anyHeld, checkHeld } from './held-values.ts';
+import { checkHeld } from './held-values.ts';
 import type { HeldValuesDeps } from './held-values.ts';
 import { PASTE_FLOOR_BYTES, askVerifier } from './paste-checks.ts';
 import { isPasteSource, kindOfStored, kitFor, verifierFor } from './rotation-ports.ts';
 import type { PlatformKit, PlatformSource } from './rotation-ports.ts';
 import type { KeyHead, RotationStore } from './rotation-store.ts';
+import { isReservedName, noOtherFits, uniqueMatch } from './spare-binding.ts';
 import type { SpareStore } from './spare-store.ts';
 
 /** A value's refusal, in the order its check runs. */
@@ -68,11 +68,6 @@ export interface SparePaste {
 type Binding = { readonly kind: 'bound'; readonly key: ListedSpareKey } | { readonly kind: 'unbound' } | { readonly kind: 'refused'; readonly code: 'reserved_name' | 'expires_soon' };
 const UNBOUND: Binding = { kind: 'unbound' };
 
-/** The name prefix reconcile reads as the box's own key (`src/shell/reconcile.ts`). */
-const RESERVED_PREFIX = 'kbox_';
-/** An id the adapter would refuse to put in a path (`segment`): a status call on it could never be made, so it is never bound. */
-const addressable = (id: string): boolean => id !== '' && id !== '.' && id !== '..';
-
 const refusedWith = (code: SpareRefusal): ValueOutcome => ({ outcome: 'refused', code });
 const HELD: ValueOutcome = { outcome: 'held' };
 const HELD_UNBOUND: ValueOutcome = { outcome: 'held', code: 'unbound' };
@@ -122,16 +117,14 @@ export function createSparePaste(deps: SparePasteDeps): SparePaste {
     // A throw here is the master store failing inside `Lent.use` (KBOX-72): this step's own failure, so it propagates.
     const listing = await kit.spares.listAll(master.value);
     if (!listing.complete) return undefined;
-    const [only, second] = listing.keys.filter((k) => hintMatches(k.hint, value));
-    return only !== undefined && second === undefined && addressable(only.id) ? only : undefined;
+    return uniqueMatch(listing.keys, value);
   };
 
   /** The rest of step 6, inside the store section: two-way uniqueness against every value the vault holds for the platform, the name, the expiry. */
   const bindingOf = async (head: KeyHead, candidate: ListedSpareKey | undefined): Promise<Binding> => {
     if (candidate === undefined) return UNBOUND;
-    const reverse = await anyHeld(held, head.platform, (stored) => hintMatches(candidate.hint, Buffer.from(stored).toString('utf8')));
-    if (reverse !== 'none') return UNBOUND;
-    if (candidate.name.startsWith(RESERVED_PREFIX)) return { kind: 'refused', code: 'reserved_name' };
+    if (!(await noOtherFits(held, head.platform, candidate))) return UNBOUND;
+    if (isReservedName(candidate.name)) return { kind: 'refused', code: 'reserved_name' };
     if (candidate.expiresAt !== null && candidate.expiresAt < deps.clock.now() + head.graceHours * 3600_000 + SPARE_MARGIN_MS) return { kind: 'refused', code: 'expires_soon' };
     return { kind: 'bound', key: candidate };
   };
