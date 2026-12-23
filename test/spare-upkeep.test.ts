@@ -332,7 +332,10 @@ test('KBOX-73 proof, the real entries declare no revoked evidence: a dead spare 
   const asked = s.verifier.seen.length;
   for (let day = 1; day <= 30; day += 1) {
     s.w.clock.advance(DAY);
-    await s.w.rotation.watch.run();
+    // A sweep that proved something once would wait on its 60 s gap: the clock passes it, so such a sweep ends and the asserts below see what it did.
+    const { sweep } = await firstHalf(s);
+    s.w.clock.advance(PROOF_GAP_MS);
+    await sweep;
     assert.equal(s.control.arrived.length, day, 'ended again (set inactive) on each sweep');
   }
   assert.equal(spareOf(s, keyref, spare.seq).status, 'dead');
