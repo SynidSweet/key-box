@@ -7,18 +7,30 @@ import type { PublishVerdict } from '../src/ports/platform.ts';
 import { PUBLISH_STALL_CODE, REVOKE_CODES } from '../src/pure/revoke-codes.ts';
 import type { Override } from './fakes/google.ts';
 import { lent } from './kit/index.ts';
-import { GRACE, WIF, boxKeyWorld } from './support/box-key-world.ts';
-import type { BoxKeyWorld } from './support/box-key-world.ts';
+import { BOX_REF, GRACE, LEAD, WIF, world } from './support/box-key-world.ts';
+import type { World } from './support/box-key-world.ts';
 import { HOUR, MINUTE, rotationWorld } from './support/rotation-world.ts';
 import type { RotationWorld, WorldOptions } from './support/rotation-world.ts';
 
 const rowsOf = (w: RotationWorld) => w.parts.audit.read(0).entries.filter((e) => e.action === 'rotation.revoke_unconfirmed');
 const codesOf = (w: RotationWorld): unknown[] => rowsOf(w).map((e) => e.detail['code']);
 
+/** A run through publish, lead and proof: N' taken by Google, in grace with N (as test/box-key-publish.test.ts's own promoted). */
+async function promoted(b: World): Promise<void> {
+  await b.ownerUploads();
+  const run = b.w.orch.start({ keyref: BOX_REF, origin: 'approval' });
+  await b.w.orch.idle();
+  await b.pass(LEAD);
+  await b.pass(MINUTE);
+  b.google.takeUpload();
+  await b.pass(2 * MINUTE);
+  assert.equal(b.w.store.run(run.runId)?.state, 'grace');
+}
+
 /** The box key's run after promotion, with the retire stalled the way `stall` says, and the passes that give the retire its tries. */
-async function retireStalled(t: TestContext, stall: (b: BoxKeyWorld) => void, passes = 1): Promise<BoxKeyWorld> {
-  const b = await boxKeyWorld(t);
-  await b.promoted();
+async function retireStalled(t: TestContext, stall: (b: World) => void, passes = 1): Promise<World> {
+  const b = await world(t);
+  await promoted(b);
   stall(b);
   await b.pass(GRACE);
   for (let i = 0; i < passes; i += 1) await b.pass(MINUTE);
