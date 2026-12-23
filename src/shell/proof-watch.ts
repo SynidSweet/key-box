@@ -23,8 +23,8 @@ export const PROOF_GAP_MS = 60_000;
 export interface ProofWatchDeps extends PlatformSource {
   readonly store: Pick<RotationStore, 'lingering' | 'key' | 'keyInfo' | 'retireProven'>;
   readonly ledgers: Pick<DeletionStore, 'isOpen'>;
-  /** KBOX-73: the dead spares the watch settles. */
-  readonly spares: Pick<SpareStore, 'inStatus' | 'get' | 'transition'>;
+  /** KBOX-73: the dead spares the watch settles. Optional as `retireBatch`'s spare list is, so a watch built for generations alone is unchanged; `openRotation` always gives it. */
+  readonly spares?: Pick<SpareStore, 'inStatus' | 'get' | 'transition'>;
   readonly vault: Vault;
   readonly audit: Audit;
   readonly clock: Clock;
@@ -108,6 +108,7 @@ export function createProofWatch(deps: ProofWatchDeps): ProofWatch {
 
   /** The dead spares that still have a file: nothing else can be proven (no value to ask the verifier with) or deleted. */
   const deadWithFile = (): readonly Spare[] => {
+    if (spares === undefined) return [];
     const files = new Map<string, readonly number[]>();
     return spares.inStatus('dead').filter((spare) => {
       const held = files.get(spare.keyref) ?? vault.generations(spareRef(spare.keyref));
@@ -153,6 +154,7 @@ export function createProofWatch(deps: ProofWatchDeps): ProofWatch {
         deps.audit.append({ action: 'key.revoked', subject: gen.keyref, at: deps.clock.now() });
       });
     }
+    if (spares === undefined) return;
     for (const once of proven.spares) {
       await tried(once.keyref, async () => {
         const row = spares.get(once.keyref, once.seq);

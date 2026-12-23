@@ -37,6 +37,8 @@ const upkeepDeps = (s: SpareWorld, faults: string[], vault: Pick<Vault, 'generat
     try {
       work();
     } catch {
+      // As the tick's own guard does: the fault is audited against the subject, with a fixed code.
+      s.w.parts.audit.append({ action: 'rotation.drive_failed', subject, at: s.w.clock.now(), detail: { run_id: 'tick', code: 'tick_failed' } });
       faults.push(subject);
     }
   },
