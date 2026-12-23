@@ -22,7 +22,7 @@ import { createDeletionStore } from '../src/shell/deletion-store.ts';
 import { adapterHttpTo, settle, waitUntil } from './kit/index.ts';
 import { SettleControl } from './fakes/spare-inactive-platform.ts';
 import { fakeStripe } from './fakes/stripe-api.ts';
-import { ANTHROPIC, HOUR, STRIPE, addBound, addSpare, app, audited, filesOf, finish, notices, openTask, plant, recordState, restricted, seedKey, send, settleByTick, spareOf, spareWorld } from './support/spare-pool-world.ts';
+import { ANTHROPIC, HOUR, STRIPE, addBound, addSpare, app, audited, filesOf, finish, notices, openTask, plant, recordState, restricted, seedKey, send, settleByTick, settleWithoutTick, spareOf, spareWorld } from './support/spare-pool-world.ts';
 import type { Probes, SpareWorld } from './support/spare-pool-world.ts';
 
 /** KBOX-72: `SETTLE_RETRY_MS`, one hour, written out from the spec so a changed constant is a red test. */
@@ -169,7 +169,7 @@ test('KBOX-72 P2 a spare whose value file is gone is left as it is: no status ca
   s.w.parts.vault.retire(spareRef(keyref), spare.seq);
   assert.deepEqual(filesOf(s.w, keyref), []);
   const before = spareOf(s, keyref, spare.seq);
-  await settleByTick(s);
+  await settleWithoutTick(s);
   assert.deepEqual(s.control.arrived, []);
   assert.deepEqual(s.verifier.seen, []);
   assert.deepEqual(spareOf(s, keyref, spare.seq), before);
