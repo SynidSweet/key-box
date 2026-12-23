@@ -55,10 +55,15 @@ export function answersRelease(socket: string, release: string): Promise<boolean
   });
 }
 
+/** The bound for a spawned call: whole milliseconds (Node refuses a fraction), rounded up, at least 1. */
+export function timeoutUntil(until: number, now: number): number {
+  return Math.max(1, Math.ceil(until - now));
+}
+
 export function systemdUnits(deps: SystemdDeps): SystemdUnits {
   return {
     restart(until = deps.clock.now() + RESTART_WITHIN_MS) {
-      const timeout = Math.max(1, until - deps.clock.now());
+      const timeout = timeoutUntil(until, deps.clock.now());
       const done = spawnSync(deps.systemctl, ['restart', ...deps.units], { stdio: 'ignore', timeout, killSignal: 'SIGKILL' });
       if (done.error !== undefined) return Promise.reject(done.error);
       return done.status === 0 ? Promise.resolve() : Promise.reject(new Error(`systemctl restart exited ${done.status ?? 'by a signal'}`));
@@ -74,7 +79,7 @@ export function systemdUnits(deps: SystemdDeps): SystemdUnits {
     },
     selfCheck(releaseDir, until) {
       const node = deps.nodeOf?.(releaseDir) ?? join(releaseDir, 'bin', 'node');
-      const timeout = Math.max(1, until - deps.clock.now());
+      const timeout = timeoutUntil(until, deps.clock.now());
       // Only the gate's path reaches the check, so the new release can compare it with its own constant; nothing else of
       // kb-install's own settings does. Unset here, nothing is passed and the new release fails the check: fail closed.
       const env = deps.timeOkFile === undefined ? {} : { KB_TIME_OK_FILE: deps.timeOkFile };
@@ -83,7 +88,7 @@ export function systemdUnits(deps: SystemdDeps): SystemdUnits {
     },
     joinCheck(releaseDir, until) {
       const node = deps.nodeOf?.(releaseDir) ?? join(releaseDir, 'bin', 'node');
-      const timeout = Math.max(1, until - deps.clock.now());
+      const timeout = timeoutUntil(until, deps.clock.now());
       const done = spawnSync(node, [join(releaseDir, 'src', 'cli', 'kb-join.ts'), SELF_CHECK], { stdio: 'ignore', timeout, killSignal: 'SIGKILL', env: {} });
       return Promise.resolve(done.error === undefined && done.status === 0);
     },
