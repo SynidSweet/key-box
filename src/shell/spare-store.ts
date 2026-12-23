@@ -22,6 +22,8 @@ export interface Spare {
   readonly takenGen: number | null;
   readonly deadCode: DeadCode | null;
   readonly deadSeenAt: number | null;
+  /** When settle step 4 undid the binding (KBOX-72); null: never. The daily rebind skips a spare that has one (KBOX-73). */
+  readonly bindUndoneAt: number | null;
   readonly changedAt: number;
 }
 
@@ -38,6 +40,7 @@ interface Stored {
   readonly taken_gen: number | null;
   readonly dead_code: DeadCode | null;
   readonly dead_seen_at: number | null;
+  readonly bind_undone_at: number | null;
   readonly changed_at: number;
 }
 
@@ -54,6 +57,7 @@ const toSpare = (r: Stored): Spare => ({
   takenGen: r.taken_gen,
   deadCode: r.dead_code,
   deadSeenAt: r.dead_seen_at,
+  bindUndoneAt: r.bind_undone_at,
   changedAt: r.changed_at,
 });
 
@@ -66,10 +70,18 @@ export interface NewSpare {
   readonly expiresAt?: number;
 }
 
+/**
+ * What a compare-and-set expects of the row: its status (and the column that status needs), and, from a writer that read the row earlier and
+ * must not write over a change made since (the daily check, KBOX-73), the state and the platform key id it read.
+ */
+export type Expected = Expect & { readonly platformState?: PlatformState; readonly platformKeyId?: string | null };
+
 export interface Rebind {
   readonly platformKeyId: string | null;
   readonly platformState: PlatformState;
   readonly expiresAt: number | null;
+  /** The state the caller read: when given, the bind lands only on a row still recording it. */
+  readonly ifState?: PlatformState;
 }
 
 export type RebindOutcome = 'bound' | 'moved' | 'id_live';
@@ -86,22 +98,24 @@ export interface SpareStore {
   /** In one transaction: the first usable `held` spare in take order becomes `claimed` by the run (KBOX-71 (b)); none when no spare is usable. */
   claim(keyref: string, runId: string, graceMs: number): Spare | undefined;
   /** One compare-and-set; true when the row moved. A transition KBOX-68 does not list throws `RangeError`. */
-  transition(keyref: string, seq: number, from: Expect, to: Target): boolean;
+  transition(keyref: string, seq: number, from: Expected, to: Target): boolean;
   /**
-   * KBOX-73: binds a platform key id, state and expiry by one compare-and-set on `held` with no id yet. `bound`; `moved` when the row is not
-   * `held` and unbound (it changed, or is bound already), left unchanged; `id_live` when the unique live-id index refuses the id, the row left unbound and unchanged.
+   * KBOX-73: binds a platform key id, state and expiry by one compare-and-set on `held` with no id yet (and on the state in `ifState`, when given).
+   * `bound`; `moved` when the row is not `held` and unbound (it changed, or is bound already), left unchanged; `id_live` when the unique live-id index
+   * refuses the id, the row left unbound and unchanged.
    */
   rebind(keyref: string, seq: number, to: Rebind): RebindOutcome;
   /**
    * KBOX-72 settle step 4: clears the binding of a spare that was bound to the wrong platform key, by one compare-and-set on the platform key id
    * itself (`platform_key_id = id`), not on the status, so it lands on a `held`, `settling` or `dead` row alike. The expiry goes with the id (an
-   * unbound spare has none). True when the row still held that id.
+   * unbound spare has none), and `bind_undone_at` takes the time in the same statement (KBOX-73: the daily rebind never binds the spare again).
+   * True when the row still held that id.
    */
   unbind(keyref: string, seq: number, platformKeyId: string): boolean;
   /** KBOX-73 (the daily check): the expiry the platform lists for the spare's key (null: none), by one compare-and-set on the expected status; true when the row matched. */
-  refreshExpiry(keyref: string, seq: number, from: Expect, expiresAt: number | null): boolean;
+  refreshExpiry(keyref: string, seq: number, from: Expected, expiresAt: number | null): boolean;
   /** KBOX-71 (c): what the box knows of the spare at its platform, by one compare-and-set on the expected status; true when the row matched. */
-  setPlatformState(keyref: string, seq: number, from: Expect, state: PlatformState): boolean;
+  setPlatformState(keyref: string, seq: number, from: Expected, state: PlatformState): boolean;
   /** Every spare in the status, across all keys (their keys may be gone), by key then `seq`: the tick's sweep reads these. */
   inStatus(status: SpareStatus): readonly Spare[];
   /** Sets or clears the first dead verdict of a `dead` row. */
@@ -116,7 +130,7 @@ const isLiveIdRefusal = (error: unknown): boolean => error instanceof Error && /
 const spareMoved = (): ApiError => new ApiError('conflict', 'spare_moved');
 
 /** The one compare-and-set every transition goes through. */
-function moveIn(db: DatabaseSync, now: number, keyref: string, seq: number, from: Expect, to: Target): boolean {
+function moveIn(db: DatabaseSync, now: number, keyref: string, seq: number, from: Expected, to: Target): boolean {
   if (!mayMove(from.status, to.status)) throw new RangeError(`a spare does not go from ${from.status} to ${to.status}`);
   const sets = ['status = ?', 'changed_at = ?'];
   const set: (string | number | null)[] = [to.status, now];
@@ -135,10 +149,21 @@ function moveIn(db: DatabaseSync, now: number, keyref: string, seq: number, from
   return Number(db.prepare(`UPDATE key_spares SET ${sets.join(', ')} WHERE ${where}`).run(...set, ...guard).changes) === 1;
 }
 
-/** The compare part of every compare-and-set: the row, its expected status, and for a claimed row its run, for a taken row its generation. */
-function guardOf(keyref: string, seq: number, from: Expect): { readonly where: string; readonly guard: readonly (string | number)[] } {
+/**
+ * The compare part of every compare-and-set: the row, its expected status, for a claimed row its run, for a taken row its generation, and, when the
+ * writer gave them, the state and the platform key id it read (`IS` compares a null id as well).
+ */
+function guardOf(keyref: string, seq: number, from: Expected): { readonly where: string; readonly guard: readonly (string | number | null)[] } {
   const where = ['keyref = ?', 'seq = ?', 'status = ?'];
-  const guard: (string | number)[] = [keyref, seq, from.status];
+  const guard: (string | number | null)[] = [keyref, seq, from.status];
+  if (from.platformState !== undefined) {
+    where.push('platform_state = ?');
+    guard.push(from.platformState);
+  }
+  if (from.platformKeyId !== undefined) {
+    where.push('platform_key_id IS ?');
+    guard.push(from.platformKeyId);
+  }
   if (from.status === 'claimed') {
     where.push('run_id = ?');
     guard.push(from.runId);
@@ -236,9 +261,13 @@ export function createSpareStore(db: DatabaseSync, clock: Clock, vault: Vault): 
     },
     transition: (keyref, seq, from, to) => inTransaction(db, () => moveIn(db, clock.now(), keyref, seq, from, to)),
     unbind: (keyref, seq, platformKeyId) =>
-      inTransaction(db, () =>
-        Number(db.prepare('UPDATE key_spares SET platform_key_id = NULL, expires_at = NULL, changed_at = ? WHERE keyref = ? AND seq = ? AND platform_key_id = ?').run(clock.now(), keyref, seq, platformKeyId).changes) === 1,
-      ),
+      inTransaction(db, () => {
+        const at = clock.now();
+        const changes = db
+          .prepare('UPDATE key_spares SET platform_key_id = NULL, expires_at = NULL, bind_undone_at = ?, changed_at = ? WHERE keyref = ? AND seq = ? AND platform_key_id = ?')
+          .run(at, at, keyref, seq, platformKeyId).changes;
+        return Number(changes) === 1;
+      }),
     refreshExpiry: (keyref, seq, from, expiresAt) =>
       inTransaction(db, () => {
         const { where, guard } = guardOf(keyref, seq, from);
@@ -253,9 +282,15 @@ export function createSpareStore(db: DatabaseSync, clock: Clock, vault: Vault): 
     rebind: (keyref, seq, to) =>
       inTransaction(db, () => {
         try {
+          const where = ['keyref = ?', 'seq = ?', "status = 'held'", 'platform_key_id IS NULL'];
+          const guard: string[] = [];
+          if (to.ifState !== undefined) {
+            where.push('platform_state = ?');
+            guard.push(to.ifState);
+          }
           const changes = db
-            .prepare("UPDATE key_spares SET platform_key_id = ?, platform_state = ?, expires_at = ?, changed_at = ? WHERE keyref = ? AND seq = ? AND status = 'held' AND platform_key_id IS NULL")
-            .run(to.platformKeyId, to.platformState, to.expiresAt, clock.now(), keyref, seq).changes;
+            .prepare(`UPDATE key_spares SET platform_key_id = ?, platform_state = ?, expires_at = ?, changed_at = ? WHERE ${where.join(' AND ')}`)
+            .run(to.platformKeyId, to.platformState, to.expiresAt, clock.now(), keyref, seq, ...guard).changes;
           return Number(changes) === 1 ? 'bound' : 'moved';
         } catch (error) {
           if (isLiveIdRefusal(error)) return 'id_live';

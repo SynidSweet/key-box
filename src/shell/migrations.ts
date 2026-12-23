@@ -52,6 +52,8 @@ export const META_MIGRATIONS: readonly Migration[] = [
     "CREATE UNIQUE INDEX key_spares_one_live_id ON key_spares (platform_key_id) WHERE platform_key_id IS NOT NULL AND status IN ('held', 'settling', 'claimed')",
     'CREATE INDEX key_spares_by_run ON key_spares (run_id) WHERE run_id IS NOT NULL',
   ],
+  // 5: when settle step 4 undid a spare's binding (KBOX-72, KBOX-73): null means never. The daily rebind skips a spare that has a time here.
+  ['ALTER TABLE key_spares ADD COLUMN bind_undone_at INTEGER'],
 ];
 
 /** The private database's. */

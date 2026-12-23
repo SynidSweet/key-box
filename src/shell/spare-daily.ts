@@ -4,9 +4,10 @@
 //    recorded state by `planBound`; a spare switched on outside the box is set inactive again by the settle job (told it is an outside case);
 //  - the rebind of a spare held unbound, by KBOX-69 step 6's matching and two-way check (`spare-binding.ts`), once `bindsWith` is proven;
 //  - live spares (unbound, or on an entry without inactive storage, Stripe included): the key's verifier asks; `rejected` kills the spare.
-// Only a `held` or `dead` bound spare is read (a `settling` or `claimed` one is some other job's); every write is a compare-and-set on the status
-// the sweep read, and a write that changes no row ends the sweep's work on that spare. A spare's value is read only to match or verify it and is
-// never written to an audit row, an event or the journal.
+// Only a `held` or `dead` bound spare is read (a `settling` or `claimed` one is some other job's); every write is a compare-and-set on the status,
+// the state and the platform key id the sweep read, and a write that changes no row ends the sweep's work on that spare: a row that changed since
+// is left for the next sweep. A spare that settle step 4 undid (`bindUndoneAt`) is never rebound. Each spare runs in its own guard, so one that
+// fails stops only itself. A spare's value is read only to match or verify it and is never written to an audit row, an event or the journal.
 import type { Audit } from '../ports/audit.ts';
 import type { Clock } from '../ports/clock.ts';
 import type { EventLog } from '../ports/events.ts';
@@ -22,8 +23,8 @@ import { isPasteSource, kindOfStored, kitFor, verifierFor, verifyTargetOf } from
 import type { PlatformKit, PlatformSource } from './rotation-ports.ts';
 import type { KeyHead, KeyInfo, RotationStore } from './rotation-store.ts';
 import { isReservedName, noOtherFits, uniqueMatch } from './spare-binding.ts';
-import type { SettleStarter, SpareRef } from './spare-settle.ts';
-import type { Spare, SpareStore } from './spare-store.ts';
+import type { SettleStarter, SpareId } from './spare-settle.ts';
+import type { Expected, Spare, SpareStore } from './spare-store.ts';
 
 export interface SpareDaily {
   /** One sweep. A sweep still running is returned, never doubled. A part that throws is audited (`rotation.drive_failed` `pool_check_failed`) and the sweep goes on. */
@@ -51,7 +52,7 @@ export interface SpareDailyDeps extends Pick<PlatformSource, 'platform' | 'maste
 /** What one sweep found that is told once, after every key: the deaths the verifier caused, spares switched on outside, and which of those. */
 interface Tally {
   verifierDeaths: number;
-  readonly outside: SpareRef[];
+  readonly outside: SpareId[];
 }
 
 /** The key as a sweep reads it: its rows (the sweep's first read) and everything it asks of the key. */
@@ -95,10 +96,13 @@ export function createSpareDaily(deps: SpareDailyDeps): SpareDaily {
 
   // --- bound spares ---------------------------------------------------------------------------------------------------------------------
 
-  /** One bound spare's plan, each write a compare-and-set on the status the sweep read; one that changes no row ends the work on this spare. */
+  /** What a spare's row was when it was read: every write of the daily check compares on it, so a row that moved since is left alone. */
+  const readOf = (spare: Spare, status: 'held' | 'dead'): Expected => ({ status, platformState: spare.platformState, platformKeyId: spare.platformKeyId });
+
+  /** One bound spare's plan, each write a compare-and-set on the row as read; one that changes no row ends the work on this spare. */
   function apply(spare: Spare, plan: BoundPlan, tally: Tally): void {
     const { keyref, seq } = spare;
-    const from = { status: spare.status === 'dead' ? 'dead' : 'held' } as const;
+    const from = readOf(spare, spare.status === 'dead' ? 'dead' : 'held');
     if (plan.expiresAt !== undefined && !spares.refreshExpiry(keyref, seq, from, plan.expiresAt)) return;
     // A spare that is already dead is read for its expiry and state only: it has no further death, and the proof watch keeps it off.
     if (plan.dies !== undefined && from.status === 'held') {
@@ -109,13 +113,15 @@ export function createSpareDaily(deps: SpareDailyDeps): SpareDaily {
     if (plan.switchedOn && from.status === 'held') tally.outside.push({ keyref, seq });
   }
 
-  function checkBound(subject: Subject, listing: SpareListing, tally: Tally): void {
+  /** Each bound spare in its own guard: one whose write throws is audited and the key's others are still checked. */
+  async function checkBound(subject: Subject, listing: SpareListing, tally: Tally): Promise<void> {
     const listed = new Map(listing.keys.map((k) => [k.id, k] as const));
     const holdsInactive = subject.kit.holdsInactive === true;
     for (const spare of [...subject.held, ...subject.dead]) {
       if (stopped) return;
       if (spare.platformKeyId === null) continue;
-      apply(spare, planBound(spare, listed.get(spare.platformKeyId), holdsInactive), tally);
+      const { platformKeyId } = spare;
+      await tried(spare.keyref, () => apply(spare, planBound(spare, listed.get(platformKeyId), holdsInactive), tally));
     }
   }
 
@@ -132,7 +138,8 @@ export function createSpareDaily(deps: SpareDailyDeps): SpareDaily {
     const candidate = await matchOf(spare, listing);
     if (candidate === undefined || isReservedName(candidate.name)) return;
     if (!(await noOtherFits(held, subject.head.platform, candidate, spare))) return;
-    const bound = spares.rebind(spare.keyref, spare.seq, { platformKeyId: candidate.id, platformState: spare.platformState, expiresAt: candidate.expiresAt });
+    // The row's recorded state is kept, and the bind lands only while the row still records the state it was read with.
+    const bound = spares.rebind(spare.keyref, spare.seq, { platformKeyId: candidate.id, platformState: spare.platformState, expiresAt: candidate.expiresAt, ifState: spare.platformState });
     if (bound === 'bound') deps.audit.append({ action: 'spare.bound', subject: spare.keyref, at: now(), detail: { seq: spare.seq } });
   }
 
@@ -165,9 +172,10 @@ export function createSpareDaily(deps: SpareDailyDeps): SpareDaily {
       await tried(spare.keyref, async () => {
         const value = lend(spare);
         if (value === undefined || (await ask(subject, verifier, value)) !== 'rejected') return;
-        if (!spares.transition(spare.keyref, spare.seq, { status: 'held' }, { status: 'dead', code: 'verifier_rejected' })) return;
-        died(spare, 'verifier_rejected');
+        if (!spares.transition(spare.keyref, spare.seq, readOf(spare, 'held'), { status: 'dead', code: 'verifier_rejected' })) return;
+        // The death is counted before its audit row is written: a row that fails to write must not lose the owner's notice.
         tally.verifierDeaths += 1;
+        died(spare, 'verifier_rejected');
       });
     }
   }
@@ -188,7 +196,9 @@ export function createSpareDaily(deps: SpareDailyDeps): SpareDaily {
     const { head, kit } = subject;
     const unbound = subject.held.filter((s) => s.platformKeyId === null);
     const bound = subject.held.length + subject.dead.length - unbound.length;
-    const rebinds = kit.bindsSpares === true && unbound.length > 0;
+    // A spare whose binding settle step 4 undid is never rebound: the same match would be made, and undone, again.
+    const candidates = unbound.filter((s) => s.bindUndoneAt === null);
+    const rebinds = kit.bindsSpares === true && candidates.length > 0;
     if (bound === 0 && !rebinds) return;
     const master = deps.master(head.platform, subject.info.location, subject.info.scopeItems);
     if (!master.ok) return;
@@ -200,9 +210,9 @@ export function createSpareDaily(deps: SpareDailyDeps): SpareDaily {
     }
     const listing = await asked;
     if (!listing.complete) return;
-    checkBound(subject, listing, tally);
+    await checkBound(subject, listing, tally);
     if (!rebinds) return;
-    for (const spare of unbound) {
+    for (const spare of candidates) {
       if (stopped) return;
       await tried(spare.keyref, () => rebind(subject, spare, listing));
     }
