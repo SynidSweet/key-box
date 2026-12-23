@@ -9,6 +9,7 @@ import type { Clock, Scheduler } from '../ports/clock.ts';
 import type { Vault } from '../ports/vault.ts';
 import { spareRef } from '../pure/spares.ts';
 import type { DeletionStore } from './deletion-store.ts';
+import { valueInUse } from './held-values.ts';
 import { confirmRevoked, end, revokeTargetOf } from './revoke-confirm.ts';
 import type { RevokeTarget } from './revoke-confirm.ts';
 import { kitFor, revokeMasterOf } from './rotation-ports.ts';
@@ -21,7 +22,7 @@ import type { Spare, SpareStore } from './spare-store.ts';
 export const PROOF_GAP_MS = 60_000;
 
 export interface ProofWatchDeps extends PlatformSource {
-  readonly store: Pick<RotationStore, 'lingering' | 'key' | 'keyInfo' | 'retireProven'>;
+  readonly store: Pick<RotationStore, 'lingering' | 'key' | 'keys' | 'gens' | 'keyInfo' | 'retireProven'>;
   readonly ledgers: Pick<DeletionStore, 'isOpen'>;
   /** KBOX-73: the dead spares the watch settles. Optional as `retireBatch`'s spare list is, so a watch built for generations alone is unchanged; `openRotation` always gives it. */
   readonly spares?: Pick<SpareStore, 'inStatus' | 'get' | 'transition'>;
@@ -106,15 +107,24 @@ export function createProofWatch(deps: ProofWatchDeps): ProofWatch {
     return master === undefined ? undefined : spareTargetOf(vault, head, info, kit, spare, master);
   };
 
-  /** The dead spares that still have a file: nothing else can be proven (no value to ask the verifier with) or deleted. */
-  const deadWithFile = (): readonly Spare[] => {
-    if (spares === undefined) return [];
-    const files = new Map<string, readonly number[]>();
-    return spares.inStatus('dead').filter((spare) => {
-      const held = files.get(spare.keyref) ?? vault.generations(spareRef(spare.keyref));
-      files.set(spare.keyref, held);
-      return held.includes(spare.seq);
-    });
+  /** The dead spares by key, but a `key_gone` one (the watch never settles it, even once its keyref exists again): one listing and one guard per key. */
+  const deadByKey = (): ReadonlyMap<string, readonly Spare[]> => {
+    const groups = new Map<string, Spare[]>();
+    for (const spare of spares?.inStatus('dead') ?? []) {
+      if (spare.deadCode !== 'key_gone') groups.set(spare.keyref, [...(groups.get(spare.keyref) ?? []), spare]);
+    }
+    return groups;
+  };
+
+  /**
+   * Ends the dead spare again, as the deletion's ender does, and audits each answer (they decide nothing). Never a key in use (KBOX-73): no end call
+   * when its value is one the box holds in a generation file of any stored key, or when that cannot be told (its value or a file cannot be read).
+   */
+  const endAgain = async (target: RevokeTarget, spare: Spare): Promise<void> => {
+    if (target.value === undefined || (await valueInUse({ store, vault }, target.value)) !== 'none') return;
+    await endSpares(target.kit, [spare], target.master, ({ outcome }) =>
+      deps.audit.append({ action: 'spare.state_set', subject: spare.keyref, at: deps.clock.now(), detail: { seq: spare.seq, to: 'inactive', outcome, outside: false } }),
+    );
   };
 
   /** End calls and first verdicts: the lingering generations and the dead spares proven revoked once. */
@@ -129,14 +139,20 @@ export function createProofWatch(deps: ProofWatchDeps): ProofWatch {
       });
     }
     const proven: Spare[] = [];
-    // A throw while the files are listed is the sweep's own (it rejects, for the caller to audit), as the lingering read above is.
-    for (const spare of deadWithFile()) {
-      await tried(spare.keyref, async () => {
-        const target = spareTargetNow(spare);
-        if (target === undefined) return;
-        // A duplicate of the key's own value is the key in use: setting it inactive would end the key. Only the evidence is asked.
-        if (spare.deadCode !== 'duplicate') await endSpares(target.kit, [spare], target.master, () => undefined);
-        if (await confirmRevoked(target, true)) proven.push(spare);
+    // A throw while the dead rows are read is the sweep's own (it rejects, for the caller to audit), as the lingering read above is.
+    for (const [keyref, rows] of deadByKey()) {
+      // The key's spare directory is listed in its guard: one that cannot be read stops this key only, and the generations go on to their verdict.
+      await tried(keyref, async () => {
+        const files = vault.generations(spareRef(keyref));
+        // Nothing else can be proven (no value to ask the verifier with) or deleted than a spare that still has its file.
+        for (const spare of rows.filter((row) => files.includes(row.seq))) {
+          await tried(keyref, async () => {
+            const target = spareTargetNow(spare);
+            if (target === undefined) return;
+            await endAgain(target, spare);
+            if (await confirmRevoked(target, true)) proven.push(spare);
+          });
+        }
       });
     }
     return { gens, spares: proven };

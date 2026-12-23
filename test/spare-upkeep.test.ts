@@ -442,7 +442,11 @@ test('KBOX-73 proof: an unbound dead spare is proven by the verifier path with n
 
 test('KBOX-73 proof: a dead spare whose value is the key\'s own current value (duplicate) is never set inactive: that would end the key in use', async (t) => {
   const { s, keyref } = await proofPool(t);
-  const same = addBound(s, keyref, 'PF41');
+  // A duplicate is a spare whose value is one the box already holds: here the key's own current value (seedKey's, for the key named APP).
+  const value = app('CAPP', 'c');
+  s.control.keys.set('pk_PF41', { id: 'pk_PF41', name: 'same', hint: 'x', status: 'active', expiresAt: null });
+  s.verifier.owner.set(value, 'pk_PF41');
+  const same = s.w.rotation.spares.insert({ keyref, value: Buffer.from(value), pasteId: 'apr_spares', platformKeyId: 'pk_PF41' });
   die(s, keyref, same.seq, 'duplicate');
   const { sweep } = await firstHalf(s);
   s.w.clock.advance(PROOF_GAP_MS);
@@ -506,7 +510,7 @@ async function sweepOnce(s: SpareWorld): Promise<'resolved' | 'rejected'> {
   return settled;
 }
 
-const failedWatches = (s: SpareWorld): readonly string[] => audited(s.w, 'rotation.drive_failed').map((e) => `${e.subject}:${String(e.detail['code'])}`);
+const failedWatches = (s: SpareWorld): readonly string[] => audited(s.w, 'rotation.drive_failed').map((e) => `${e.ref}:${String(e.detail['code'])}`);
 const vaultRoot = (s: SpareWorld): string => join(s.w.stateDir, 'vault');
 
 test('KBOX-73 proof never ends a key in use: a dead spare holding the current value of its own key, or of another key, or a generation file of one, gets no end call', async (t) => {
@@ -550,7 +554,7 @@ test('KBOX-73 proof: the end call on a dead spare is audited as the answer comes
   assert.equal(await sweepOnce(s), 'resolved');
   const rows = audited(s.w, 'spare.state_set');
   assert.deepEqual(
-    rows.map((e) => [e.subject, e.detail]),
+    rows.map((e) => [e.ref, e.detail]),
     [
       [keyref, { seq: done.seq, to: 'inactive', outcome: 'done', outside: false }],
       [keyref, { seq: absent.seq, to: 'inactive', outcome: 'absent', outside: false }],

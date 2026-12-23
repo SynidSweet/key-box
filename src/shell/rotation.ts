@@ -32,6 +32,7 @@ import { createKeyDelete } from './key-delete.ts';
 import type { KeyDelete } from './key-delete.ts';
 import { createSparePaste } from './spare-paste.ts';
 import { createSpareSettle } from './spare-settle.ts';
+import type { SpareSettle } from './spare-settle.ts';
 import { createSpareStore } from './spare-store.ts';
 import { createSpareUpkeep } from './spare-upkeep.ts';
 import type { SpareStore } from './spare-store.ts';
@@ -84,6 +85,8 @@ export interface Rotation {
   readonly reconciler: Reconciler;
   /** KBOX-51 step 10 as amended: the proof watch, the one exit from `grace` for a rotated generation. */
   readonly watch: ProofWatch;
+  /** KBOX-72: the settle job the tick and a submit ask for. Exposed beside `watch` so a test starts it without the tick's sweep; `run()`'s stop stops it. */
+  readonly settle: Pick<SpareSettle, 'start' | 'idle'>;
   readonly paste: Paste;
   /** KBOX-62: the deletion's check, executor, page facts and start-up settle (its executor is also in `executors`). */
   readonly deletion: KeyDelete;
@@ -323,6 +326,7 @@ export function openRotation(deps: RotationDeps): Rotation {
     orchestrator,
     reconciler,
     watch,
+    settle,
     paste,
     deletion,
     pageFacts,

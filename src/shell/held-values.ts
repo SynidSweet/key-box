@@ -3,6 +3,7 @@
 // spare files (KBOX-69: a value held as a spare is held too). It reads each stored value only inside `Lent.use` and the copy is wiped when `use`
 // ends; the answer is closed (`unique`, `duplicate`, `unreadable`) and fails closed.
 import { timingSafeEqual } from 'node:crypto';
+import type { Lent } from '../ports/types.ts';
 import type { Vault } from '../ports/vault.ts';
 import { spareRef } from '../pure/spares.ts';
 import type { RotationStore } from './rotation-store.ts';
@@ -31,7 +32,7 @@ const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.leng
 export async function checkHeld(deps: HeldValuesDeps, query: HeldQuery): Promise<HeldVerdict> {
   const { value, rotating } = query;
   if ((query.extra ?? []).some((other) => sameBytes(value, other))) return 'duplicate';
-  const found = await findHeld(deps, query.platform, (stored) => sameBytes(value, stored), rotating);
+  const found = await findHeld(deps, { platform: query.platform, spares: true }, (stored) => sameBytes(value, stored), rotating);
   return found === 'found' ? 'duplicate' : found === 'none' ? 'unique' : 'unreadable';
 }
 
@@ -39,10 +40,24 @@ export async function checkHeld(deps: HeldValuesDeps, query: HeldQuery): Promise
  * KBOX-69 step 6, the reverse check: whether any value the vault holds for the platform's keys (generation files and spare files) passes `fits`.
  * `unreadable` when one cannot be read: the caller cannot say none does.
  */
-export const anyHeld = (deps: HeldValuesDeps, platform: string, fits: (stored: Uint8Array) => boolean): Promise<'found' | 'none' | 'unreadable'> => findHeld(deps, platform, fits, undefined);
+export const anyHeld = (deps: HeldValuesDeps, platform: string, fits: (stored: Uint8Array) => boolean): Promise<'found' | 'none' | 'unreadable'> =>
+  findHeld(deps, { platform, spares: true }, fits, undefined);
 
-/** The walk: every key of the platform, its generation files (but the rotated key's failed-store leftover) and then its spare files. */
-async function findHeld(deps: HeldValuesDeps, platform: string, test: (stored: Uint8Array) => boolean, rotating: string | undefined): Promise<'found' | 'none' | 'unreadable'> {
+/**
+ * KBOX-73, the proof watch: whether `value` (read only inside `Lent.use`) is held in a generation file of any stored key, of any platform. Spare files are not walked: a
+ * value held as a generation is a key in use, a value held as a spare is not. `unreadable` when one cannot be read: the caller cannot say none does.
+ */
+export const valueInUse = (deps: HeldValuesDeps, value: Lent): Promise<'found' | 'none' | 'unreadable'> =>
+  value.use((bytes) => findHeld(deps, { spares: false }, (stored) => sameBytes(bytes, stored), undefined));
+
+/** Which keys the walk covers (all when `platform` is absent) and whether it reads their spare files. */
+interface Walk {
+  readonly platform?: string;
+  readonly spares: boolean;
+}
+
+/** The walk: every key it covers, its generation files (but the rotated key's failed-store leftover) and then, when asked, its spare files. */
+async function findHeld(deps: HeldValuesDeps, walk: Walk, test: (stored: Uint8Array) => boolean, rotating: string | undefined): Promise<'found' | 'none' | 'unreadable'> {
   let heads: ReturnType<HeldValuesDeps['store']['keys']>;
   try {
     heads = deps.store.keys();
@@ -51,9 +66,10 @@ async function findHeld(deps: HeldValuesDeps, platform: string, test: (stored: U
     return 'unreadable';
   }
   for (const head of heads) {
-    if (head.platform !== platform) continue;
+    if (walk.platform !== undefined && head.platform !== walk.platform) continue;
     const gens = await checkGens(deps, head.keyref, test, head.keyref === rotating);
     if (gens !== 'none') return gens;
+    if (!walk.spares) continue;
     const spares = await checkFiles(deps, spareRef(head.keyref), test, () => false);
     if (spares !== 'none') return spares;
   }
