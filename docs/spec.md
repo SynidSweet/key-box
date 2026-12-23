@@ -859,7 +859,7 @@ The first rotation on the real project is the check. A wrong call shape fails cl
 
 ## Revision 10 (tidy and design notes)
 
-Revisions 6 to 9 are built on main. This revision records the tidy work and three design notes that follow from them. It adds no rule; each amendment below is marked "Amended in revision 10" at the rule's own place. The Secret Manager destination's `remove` is left as it is, and revision 11 takes it up (the last subsection).
+Revisions 6 to 9 are built on main. This revision records the tidy work and three design notes that follow from them. It adds no new requirement number: it amends existing requirements (some only as notes, others with changed behaviour), and each amendment below is marked "Amended in revision 10" at the rule's own place. The Secret Manager destination's `remove` is left as it is, and revision 11 takes it up (the last subsection).
 
 **Amendments, each also marked "Amended in revision 10" at the rule's own place.**
 
