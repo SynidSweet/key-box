@@ -21,6 +21,8 @@ import { ApiError } from '../pure/errors.ts';
 import { admitDestination, mintValue } from '../pure/class.ts';
 import { sameLocation } from '../pure/location.ts';
 import { ownerEndsLine } from '../pure/words.ts';
+import { PUBLISH_STALL_CODE } from '../pure/revoke-codes.ts';
+import type { RevokeCode } from '../pure/revoke-codes.ts';
 import { afterProof, afterPublish, intentName, nextStep, retryDelayMs } from '../pure/rotation-machine.ts';
 import type { KeyMachine, ProofVerdict, Step } from '../pure/rotation-machine.ts';
 import type { DeletionDriver } from './delete-run.ts';
@@ -584,9 +586,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const id = old?.platformKeyId ?? null;
       // Step 10 without a master to end the old key with: not proven dead, so the old key stays in grace and the step retries (one notice).
       const master = masterFor(head);
-      if (!master.ok) return retryRevoke(run, head, enderOf(kit, id));
+      if (!master.ok) return retryRevoke(run, head, enderOf(kit, id), master.code);
       const ended = await endedAtPlatform({ kit, platform: head.platform, id, at: old?.location ?? {}, scopeItems: scopeItemsOf(run.keyref), value: lendOrUndefined(run.keyref, run.genOld), master: master.value, ...hintOf(run.keyref) });
-      if (!ended) return retryRevoke(run, head, enderOf(kit, id));
+      if (!ended) return retryRevoke(run, head, enderOf(kit, id), 'not_refused');
       // The platform's word ends the run and marks nothing dead: N stays grace, its value kept and watched, until the proof watch proves it.
     }
     deps.audit.append({ action: 'rotation.completed', subject: run.keyref, at: now(), detail: { run_id: run.runId, gen: run.genNew } });
@@ -597,12 +599,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
    * Not proven dead: the old key stays in grace, one notice, retried with backoff (S-249; 1 minute doubling to 1 hour). Where only the owner can
    * end it (`owner_ends`) the notice says so in the box's words and the audit row names the reason.
    */
-  function retryRevoke(run: RunRow, head: KeyHead, ender: Ender): Next {
+  function retryRevoke(run: RunRow, head: KeyHead, ender: Ender, code: RevokeCode): Next {
     const attempts = run.attempts + 1;
     store.update(run.runId, { attempts });
     const reason = ender === 'owner' ? { reason: 'owner_ends' } : {};
     // A stall of a key the box ends itself (an issuer) is one audit row per run: its retries, hourly at the cap, add nothing the first did not say.
-    if (ender !== 'issuer' || attempts === 1) deps.audit.append({ action: 'rotation.revoke_unconfirmed', subject: run.keyref, at: now(), detail: { run_id: run.runId, gen: run.genOld, attempt: attempts, ...reason } });
+    if (ender !== 'issuer' || attempts === 1) deps.audit.append({ action: 'rotation.revoke_unconfirmed', subject: run.keyref, at: now(), detail: { run_id: run.runId, gen: run.genOld, attempt: attempts, code, ...reason } });
     noticeStillOn(run, ender === 'owner' ? head : undefined);
     later(run.runId, retryDelayMs(attempts - 1));
     return 'wait';
@@ -970,7 +972,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       deps.audit.append({ action: 'key.revoked', subject: run.keyref, at: now() });
     }
     await point('old_retired');
-    if ((await publishKeys(run, 'revoking', publisher, run.attempts === 0)) !== 'ok') return retryRevoke(run, head, 'issuer');
+    const verdict = await publishKeys(run, 'revoking', publisher, run.attempts === 0);
+    if (verdict !== 'ok') return retryRevoke(run, head, 'issuer', verdict === undefined ? 'publish_failed' : PUBLISH_STALL_CODE[verdict]);
     deps.audit.append({ action: 'rotation.completed', subject: run.keyref, at: now(), detail: { run_id: run.runId, gen: run.genNew } });
     return advance(run, 'revoking');
   }

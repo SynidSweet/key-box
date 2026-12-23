@@ -1,6 +1,7 @@
 // KBOX-29, KBOX-31, KBOX-50: untrusted input becomes a typed value at the edge, or a refusal that says nothing about the
 // input. The same closed-object parser backs request bodies, query strings, event data and audit detail.
 import { AdapterError } from './errors.ts';
+import { REVOKE_CODES } from './revoke-codes.ts';
 
 export type Parsed<T> = { readonly ok: true; readonly value: T } | { readonly ok: false };
 
@@ -244,8 +245,8 @@ export const AUDIT_SCHEMAS = {
   'rotation.completed': { run_id: text(NAME), gen: int(1) },
   'rotation.orphan_revoked': { run_id: text(NAME) },
   'rotation.restarted': { old_run: text(NAME), new_run: text(NAME) },
-  /** KBOX-51 step 10: not proven dead yet; `reason` is `owner_ends` when nobody but the owner can end the old key (no platform key id, no retirer). */
-  'rotation.revoke_unconfirmed': { run_id: text(NAME), gen: int(0), attempt: int(1), reason: optional(oneOf('owner_ends')) },
+  /** KBOX-51 step 10: not proven dead yet; `code` is the cause of the pass (revoke-codes.ts); `reason` is `owner_ends` when nobody but the owner can end the old key (no platform key id, no retirer). */
+  'rotation.revoke_unconfirmed': { run_id: text(NAME), gen: int(0), attempt: int(1), code: oneOf(...REVOKE_CODES), reason: optional(oneOf('owner_ends')) },
   'rotation.drive_failed': { run_id: text(NAME), code: text(CODE) },
   // delete-key (KBOX-62): the row's ref is the keyref.
   /** An approved delete opened its run; how many generations were live, and the rotation run it superseded, if any. */
