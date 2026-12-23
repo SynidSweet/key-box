@@ -88,7 +88,7 @@ export function createFileVault(root: string, ops: VaultFsOps = { rename: rename
       try {
         statSync(file);
       } catch (error) {
-        // Only a file that is not there is unknown; a fault (a permission error, EIO, a symlink loop) is never absence.
+        // Only a file that is not there is unknown; a fault (EACCES, EIO, ELOOP) is never absence.
         throw isAbsence(osErrorCode(error)) ? new VaultError('unknown_key') : new VaultError('read_failed', osErrorCode(error));
       }
       return makeLent(`${ref}:${gen}`, () => {
