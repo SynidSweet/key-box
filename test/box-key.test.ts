@@ -493,7 +493,6 @@ test('KBOX-55 KBOX-33 the share file watches a box key\'s pending generation (no
     meta: parts.meta,
     values: parts.share.values,
     shapeOf: (platform, keyref) => shapeOf(kitFor(source, { platform, keyref })),
-    boxMade: (platform, keyref) => kitFor(source, { platform, keyref })?.boxKey !== undefined,
     generations: (keyref) => store.gens(keyref),
   });
   const listed = (await share.keys()).map((k) => ({ name: k.name, gen: k.gen, retired: k.retired, watched: k.value !== '' }));
