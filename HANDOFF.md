@@ -6,9 +6,10 @@ is left): this file and the code are the channels. REWRITE it (never append) whe
 ## Where things stand
 
 Release v2 is tag `v2` (`e1960a1`); main has moved on since: the journeys, the release download, `pending-watch`, `paste-guards`
-(revision 8), `google-jwks` (revision 9), every revision 6 pool unit (`spare-store` to `spare-daily`, see Remaining 1), spec
-revisions 6 to 9. Every spec unit is built; what is left is `probe-rev6` (the owner), a tidy unit, the design notes and release v3
-(Remaining 1). Release v2 is the box on a Raspberry Pi 3 B+
+(revision 8), `google-jwks` (revision 9), every revision 6 pool unit (`spare-store` to `spare-daily`), and revision 10's tidy units and
+design notes (see Recent), spec revisions 6 to 10. Every spec unit is built; what is left is release v3 and `probe-rev6` (the owner)
+(Remaining 1). Release v2 has a live defect that v3 fixes: kb-bench's rehearsal check always failed (a fractional `spawnSync`
+timeout, T13), so a v2 first boot would record "rehearsal check failed". Release v2 is the box on a Raspberry Pi 3 B+
 (1 GB, arm64, Ubuntu Server 24.04 raspi image) reached over Tailscale at `keybox.tail09a879.ts.net`: phone pages on `https://<host>:8443`,
 machine API and relay on `https://<host>` (443). The owner has not done the first boot yet; nothing has run on the real Pi.
 
@@ -40,7 +41,8 @@ recorded `failed` / `interrupted` with one `box.notice` and never re-run, except
 
 Spec: `docs/spec.md` (Revision 5 is the Pi and Tailscale move, KBOX-63..67; Revision 6 the spare key pool for Anthropic and Stripe,
 KBOX-68..74; Revision 7 the release asset host; Revision 8 the paste guards and watched pending values; Revision 9 the box key's JWKS
-upload to Google, which settles `google-jwks`; units: the Build units table at
+upload to Google, which settles `google-jwks`; Revision 10 the tidy and design notes, amending existing rules, with its "Left for
+revision 11" subsection; units: the Build units table at
 the end for the earlier revisions, and each later revision's own list in its section). Setup guide for the owner:
 `docs/setup-checklist.md`. The lane that built v2 (`api-keys-design`) handed over on 2026-11-17; its design
 (`briefs/pi-tailnet.spec.md`, cited by the spec as "design 3.x") and unit verdicts are in `/home/petter/.local/share/lanes/key-box/`,
@@ -70,16 +72,24 @@ outside the repo.
     `proposal-vet` (`vetAction(registry)`; `vetWired` refuses a kind with no wired executor), `scanner`, `forms`, `lend-protocol`,
     `relay-errors`, `egress-policy`, `location` (KBOX-57), `project-host`.
   - Rotation: `rotation-machine`, `scheduler`, `class` (class never lowered, KBOX-16), `spares` (the pool's statuses and ids,
-    KBOX-68). Share: `coverage`, `share-build` (format v4).
+    KBOX-68), `revoke-codes` (the closed cause set of `rotation.revoke_unconfirmed`; the publish verdict map is exhaustive by type).
+    Share: `coverage`, `share-build` (format v4).
+  - Other: `absence` (`isAbsence`: only ENOENT and ENOTDIR mean "no file"; the vault's `lend` answers `read_failed` with the OS code
+    for any other fault), `refusal-coalesce` (KBOX-9: one `proof.refused` row per purpose and code per minute; the rest ride on the
+    next row as `suppressed`).
 - `src/shell/` (adapters and wiring), by concern:
   - Kernel: `core.ts` (`openCore`: meta.db, audit, events, vault, control routes; writes `box_info.oidc_issuer` when a domain is set),
     `db` (`synchronous=FULL`), `meta`, `meta-schema`, `migrations` (additive only, KBOX-56), `audit`, `events`, `vault-fs`, `http`,
-    `routes-control` (incl. `GET /api/bootstrap-facts`), `private-db`, `clock`, `random`, `facts-file` (the one writer of the facts file).
+    `routes-control` (incl. `GET /api/bootstrap-facts`; `GET /api/meta` lists each key's `live_generations` with the platform's key
+    id, read by `liveGenerations` in `rotation-store.ts`), `private-db`, `clock` (`systemClock`; `steadyClock()`, the wall time read
+    once then advanced by `performance.now()`, whole ms), `random`, `facts-file` (the one writer of the facts file).
   - Approval half: `approve-core` (`openApproveCore`), `approvers`, `approvals`, `tokens`, `routes-approve`, `push`, `push-transport`,
     `console` (root side of the setup and recovery codes).
   - Update: `updater` (core's intake, `POST /api/updates`; at intake it downloads each new pinned binary through `binary-fetcher`,
     checked by `src/pure/binary-download.ts`), `trust-installer` (real `TrustPort`), `installer` + `safe-open` + `systemd`
-    (kb-install's root half; `systemd.ts` has `selfCheck` and `joinCheck`), `update-rehearsal` (kb-bench's rehearsal).
+    (kb-install's root half; `systemd.ts` has `selfCheck` and `joinCheck`, and `timeoutUntil`, which rounds every `spawnSync` bound up
+    to whole ms), `install-wiring` (`wireInstaller`: kb-install hands ONE steady clock to the installer and the units; the wall clock
+    only for `refused:late`, a recovery code's age and the `switching.bad-<time>` name), `update-rehearsal` (kb-bench's rehearsal).
   - Relay: `relay-http` (kb-relay; `src/main-relay.ts`), `lend-core` + `lend-socket`, `minted-values`, `egress` + `egress-system` (the one
     outbound gate; hosts from the registry and `deploy/egress-hosts.json`), `adapter-http`.
   - Rotation: `rotation.ts` (`openRotation`: the one wiring), `orchestrator`, `reconcile`, `revoke-confirm`, `proof-watch` (KBOX-51 step
@@ -104,7 +114,9 @@ outside the repo.
     two-way check, shared by the paste and the rebind). `rotationSourceOf` (`rotation-ports.ts`) is the one place that decides `issuer`,
     `paste` or `spare` for a key; `mayHoldOrphan` (`orchestrator.ts`) is the one predicate for resume and retake. The `SpareControl`
     port is in `src/ports/issuer.ts`; Anthropic's adapter is `src/platforms/anthropic/spares.ts`. `hintMatches` is in
-    `src/pure/key-hint.ts`.
+    `src/pure/key-hint.ts`. `verifier-ask.ts` is the one way a caller asks a verifier (`hintMember`, `verifyTargetAt`, `askOnce`: a
+    throw, sync or async, answers `unreachable`; `masterFor`), used by the paste checks, the take, the settle job, the daily check,
+    `revoke-confirm` and the orchestrator.
   - Deletion: `key-delete` (the check, executor, page facts, start-up settle), `delete-run`, `deletion-store`.
   - Executors and identity: `key-executors`, `vercel-routes` (`POST /api/vercel/{projects,domains,settings}`), `box-keys`,
     `identity-routes`, `grant-checks`. Share: `share-source`, `share-writer` (`GET /api/share`, `share.version`).
@@ -148,7 +160,9 @@ outside the repo.
   `rotation-processes` as core and kb-relay processes; J4 `update-install`, installer logic without root; J5 `recovery`, J6 `share`, `process-split` is root-only); `test/contracts/` (one suite per port, run
   against the fake); `test/arch*` (architecture probe); `test/kit/` (shared helpers; add files, do not edit lines; it must not import
   `src/pure/{webauthn,cose,challenge}`); `test/support/*-world.ts` (`approveWorld`, `rotationWorld`, `routesWorld`, `shareWorld`,
-  `relay-world`, `install-world`, `delete-world`, `google-world`, `vercel-world`, `lend-world`) and `demo-pages.ts` (a real core, one URL
+  `relay-world`, `install-world`, `delete-world`, `google-world`, `vercel-world`, `lend-world`, `spare-pool-world`, `box-key-world`,
+  the box key over the real Google entry, shared by `box-key-publish` and `revoke-code`), `paste-page.ts` (loads `src/web/paste.js`
+  fresh per case with a fake page) and `demo-pages.ts` (a real core, one URL
   printed per page state); `test/browser/phone-run.ts` + `cdp.ts` (NOT collected by the gate: real Chromium over CDP, a virtual
   WebAuthn authenticator, 390 px screenshots; run under `runq` with `--class browser`); `test/fakes/` (platform, platform-entry:
   `fakeEntry`, `pasteOnlyEntry`, `sourceOf`; per-platform API fakes; destination, push, trust, vault, audit, approvals);
@@ -163,12 +177,11 @@ outside the repo.
    value; `liveSpareRows` is in `spare-store.ts`), `spare-delete` (spares end with their key; the evidence alone decides a batch) and
    `spare-paste` (KBOX-69, the 17th kind `add_spares`, with `retire-rev6-pins` commit B) and `spare-take` (KBOX-71: a rotation of an
    admin paste-source key with a usable spare opens a plain approval and takes the spare, no paste) and `spare-inactive` (KBOX-72's
-   settle job; ships off, all six probe ids UNVERIFIED), `spare-upkeep` and `spare-daily` (KBOX-73). Next: `probe-rev6` (the owner,
-   with the Anthropic admin key; inactive storage stays off until it passes), then a tidy unit (the verifier ask has copies in the
-   take, the settle job, the daily check and `paste-checks.ts`; consolidate them), the design notes, and release v3 (the three
-   release steps under "Where things stand"). Every caller treats a `SpareControl` throw as its own step failure. Known limits:
-   `listAll` is all-or-nothing; the phone page's clearing of values (`src/web/paste.js`) has no test; a value retried after a failed
-   submit that the box already holds answers "duplicate"; three narrow crash windows in the take are accepted (KBOX-71's review
+   settle job; ships off, all six probe ids UNVERIFIED), `spare-upkeep` and `spare-daily` (KBOX-73), and revision 10's tidy units.
+   Next: release v3 (the three release steps under "Where things stand"; v3 carries the T13 fix of v2's bench), then `probe-rev6`
+   (the owner, with the Anthropic admin key; inactive storage stays off until it passes). Every caller treats a `SpareControl` throw
+   as its own step failure. Known limits: `listAll` is all-or-nothing; a value retried after a failed submit that the box already
+   holds is refused `duplicate`, and the page now says "Already in the box: not added again."; three narrow crash windows in the take are accepted (KBOX-71's review
    rulings: a lost `spare_dead` notice, a lost `spare.taken` audit row, the activation re-asks after a crash); the take's
    no-leak test checks push bodies and generation files, because `rotationWorld` has no delivery route or lend handler; the
    settle job's accepted limits (KBOX-72's review rulings: a crash mid-spare can leave a wrongly switched key off for up to about
@@ -179,22 +192,32 @@ outside the repo.
    reaches `inactive` stays in a small in-memory set until restart.
    Owner question: Anthropic's "ended" is `inactive`, which is reversible; the recommendation is `archived` plus a probe before
    Anthropic's revoked evidence counts.
-2. Follow-ups: google-jwks review findings m2, m5 and m6 (`briefs/google-jwks.*` outside the repo); the Google fake admits any
-   `kbox-wif@` service account; `revoke_unconfirmed` has no verdict code; a stale happy-path test title; `vault-fs.ts:87` uses
-   `existsSync`, which answers false on EACCES or EIO, so a permission fault on `spares/<keyref>/` reads as "file absent" and the
-   take (and later the sweep) would mark the whole pool `dead` `lost` (with a notice): `lend` should throw `unknown_key` only on
-   ENOENT. Low priority, for a later spec
-   revision: the power-generator relay asks (that repo's `docs/planning/ai-relay-spec.md`, "What the key box is asked for"). The relays
-   federate for Claude, OpenAI and Gemini; the box supplies only ElevenLabs keys into Secret Manager.
+2. Follow-ups, none blocking a release (revision 10's rulings are in `briefs/tidy.spec.r3.md`, outside the repo):
+   - Left by ruling: google-jwks review m2 (one end-to-end test from STS refusing N to a silent due-check; no test world has both
+     the real Google entry and the daily tick; the halves are pinned at `test/box-key-publish.test.ts` "STS refusing N throughout"
+     and `test/key-routes.test.ts` "clearProved makes a due box key silent", joined by the store's `provedAt`); the stale title of
+     the happy-path test in `test/box-key-rotation.test.ts` ("no other Google call is made"; titles are not renamed, its assertion
+     names the provider PATCHes); `PlatformEntry`'s Vercel-only members and the sweep's one DELETE of a disabled Google key (T1, T2:
+     leave, reasons in the brief); the Secret Manager destination's `remove` (T3: revision 11, see the spec's "Left for revision 11").
+   - Found while building, not fixed: `platform-source.ts:108-109` leaves a master whose value cannot be read out of the
+     candidates, so two masters for one place can become a quiet pick of the readable one instead of `master_ambiguous` (older than
+     revision 10; `tryLend`'s comment says so); `orchestrator.ts` labels an unreadable pending value `pending_missing`;
+     `vault-fs.ts` `generations` still treats only ENOENT as absent; the identity-client arch check (`test/arch/identity-client.ts`)
+     matches only a plain string literal; `test/install-steady-clock.test.ts` test 6 cannot see a wall read made before the clock
+     step (`installer.ts` `runDeadline`, the first restart bound; equivalent on the box, whose steady clock starts at the wall time)
+     and test 7 pins source text.
+   - Low priority, for a later spec revision: the power-generator relay asks (that repo's `docs/planning/ai-relay-spec.md`, "What the
+     key box is asked for"). The relays federate for Claude, OpenAI and Gemini; the box supplies only ElevenLabs keys into Secret
+     Manager.
 3. After the owner's first boot: read `GET /api/bootstrap-facts` once (`bench`, `bench.over`; any `update.*` item over budget is settled
    before any key is pasted), and confirm what only the real Pi shows: the Tailscale certificate through Caddy's `get_certificate
    tailscale`, chrony NTS time from a cold clock and chrony held until then, the radios soft-blocked through `/sys/class/rfkill`,
    config.txt's `[all]` lines, apt over `https://ports.ubuntu.com`, the setup QR on tty1. Then mission control sets `MC_KEYBOX_ORIGIN` and
    each machine is enrolled with the owner's phone approval. No agent ever gets a login, root or console on the box.
    Owner condition (2026-12-21): the Pi is not installed until updates reach it end to end, because a box holding keys is never connected
-   anywhere else. The box half is built (KBOX-6); the sender, mission control's `mctl keybox update <commit>` (its `AKEY-14`, unit
-   `akeycalls`, after the box client `akeyclient`), is not. Then: install with no keys, push one real update and one broken update that
-   rolls back, each approved on the phone; keys only after both work.
+   anywhere else. The box half is built (KBOX-6); the sender, mission control's `mctl keybox update <commit>` (its slice S-3091), is
+   built and approved there but not yet on mission control's main (checked 2026-12-23). Then: install with no keys, push one real
+   update and one broken update that rolls back, each approved on the phone; keys only after both work.
 4. Checked against the code (on `e1960a1` unless a line says otherwise):
    - `delete_key` executor: built (KBOX-62; `src/main-core.ts:232` wires it, `src/shell/rotation.ts:124` is the executor). Not open.
    - Journeys J1, J4 and the two-process J3: built 2026-12-19 (`test/journeys/admin-rotation`, `update-install`,
@@ -207,18 +230,10 @@ outside the repo.
      no live download has run, so the real archives' member paths (copied from the bootstrap's tar lines) and GitHub's redirect host
      are first exercised by the next VM acceptance or on the Pi.
    - Trust request `deadline`: the spec does not require one (no request shape has a deadline; `refused:late` is the time gate). Not open.
-5. Design notes not built: coalesce repeated `proof.refused` audit rows (one per source and minute with a count; today one row per refusal,
-   `src/shell/approvers.ts:187`); carry each platform's own key id per live generation in the snapshot (the store has `platform_key_id`,
-   `src/shell/rotation-store.ts:212`; `ControlSnapshot` keys lack it, `src/ports/meta.ts:81`); run kb-install's time budgets on a
-   monotonic clock (it uses `systemClock`, `Date.now`, `src/cli/kb-install.ts:52`; `kb-bench` already uses `performance.now`).
-6. Probes: ids still listed in an adapter's `unverified.json` stay UNVERIFIED (Google API-key rotations wait on
+5. Probes: ids still listed in an adapter's `unverified.json` stay UNVERIFIED (Google API-key rotations wait on
    `google.apikey-verify-call`). A live SDK run through the relay with a `~` address has not been done.
-7. Open, not fixed: the control enrol window is per label only (accepted residual, see Decisions); the phone app ran in real Chromium but
+6. Open, not fixed: the control enrol window is per label only (accepted residual, see Decisions); the phone app ran in real Chromium but
    never on a real phone's browser and passkey; findings of the unit verdicts that no fix commit names are in the verdict files.
-8. Tidy: `ports/platform.ts` carries Vercel-only types (`operations?`, `vetSetting?`) on the generic `PlatformEntry`. Google: a disabled
-   key is still DELETEd once by the sweep; the Secret Manager destination `remove` throws `remove_unsupported`.
-   `README.md` still says "no code yet". `MetaShareSourceDeps.boxMade` is dead since `pending-watch` (every pending generation is
-   listed now) but still set at `src/main-core.ts:264` and `test/box-key.test.ts:496`.
 
 ## Decisions
 
@@ -274,23 +289,25 @@ outside the repo.
 - A spec rule that lands before its code gets its own Build units row; every KBOX id sits in exactly one row.
 - The repo is public: no address, device name beyond the Tailscale host the spec states, or key-like string goes in a file.
   Admin-shaped fixtures are built from `ANTHROPIC_ADMIN_PREFIX` at run time: the gate's secrets check refuses a key-shaped literal.
+- A fresh `git worktree` has no `node_modules`: the gate's typecheck and the arch tests then fail with `MODULE_NOT_FOUND`. Link the
+  clone's (`ln -s <clone>/node_modules <worktree>/node_modules`; git ignores it) and remove the link before `git worktree remove`.
+- `test/vault-no-backup.test.ts` (KBOX-19) scans the vault adapter's text, comments included, for copy and link words (`symlink`,
+  `cp`, `writeFile`, ...): name a fault by its code (`ELOOP`), not in words.
+- The gate's classifier reads a removed test or assertion as a weakening unless its explanation (words such as "moved to") is in the
+  SAME hunk; an authorised edit is listed in the tree's `.loop-forced-flips` (gitignored) and in `LOOP_AUTHORISED_FLIPS`.
+- Stacked units: gate each on the one below it (`LOOP_BASE_COMMIT` = the lower unit's tip), so each gate's suite runs the tree that lands.
 
 ## Recent
 
-- `spare-daily` (`5c69e31`..`7e36634`, merged with main at `e88e858`): KBOX-73's daily pool check, the rebind and live spares;
-  KBOX-69 step 6 moved to `spare-binding.ts`. The review's rulings (`a727620`): an undone binding is final (meta.db migration 5,
-  `bind_undone_at`), compare-and-set on status, state and id as read, outside marks consumed by their `inactive` call, one guard per
-  spare. `30fbdbe` is an authorised pin edit (S-795) of `test/migrations-v4.test.ts` (the newest-version pin moved to
-  `test/migrations-v5.test.ts`); `7e36634` adds the disclosure comments. Test count 2148 to 2203.
-- `spare-upkeep` (`330f272`..`170e408`): KBOX-73's low water, the tick's sweep parts and the proof of dead spares. The review's
-  rulings (`07ab758`): the proof never ends a key in use, `key_gone` rows are never settled, end answers are audited, one guard per
-  key. `9bafc7b` is an authorised edit: the absent-file settle test in `test/spare-inactive.test.ts` starts the job without the
-  tick (`settleWithoutTick`); `test/support/spare-pool-world.ts` gained an optional `entry` hook. Test count 2116 to 2148.
-- `spare-inactive` (`252304f`..`dfda75b`): KBOX-72's settle job and its two starters (the tick; one call in `paste.ts` after a
-  holding submit). The review's rulings (`28ada00`, `dfda75b`) added step 0, step 2 `unreachable` going on to step 3, the undo's
-  three asks with `spare.undo_failed` and the notice `spare_undo_failed`, `stop()` after the current spare, `start()` never throwing,
-  and the registry check `spare_probes_bad`. `50ce88d` is an authorised pin edit (S-795): `test/spare-vocabulary.test.ts` gains the
-  `spare_undo_failed` row and "six" in one title. Test count 2067 to 2116.
-- Earlier landings (`spare-take`, `spare-paste` with `retire-rev6-pins` commit B, `spare-store` with commit A,
-  `spare-control`/`spare-watch`/`spare-delete`, `google-jwks`,
-  `paste-guards`, `pending-watch`, the spec revisions): see `git log` on main.
+- Revision 10 (`086f121`..`094bfe3`, 2026-12-23): the spec text and README (`086f121`, `c1126c3`), then eight units, each gated
+  on the one below: `verifier-ask` (T6), `tidy-small` (T5 `boxMade` gone, T10 `box_key_publisher_alone` and the one identity
+  client), `units-timeout` (T13, v2's bench defect), `vault-lend-fault` (T7), `paste-page` (T11 tests of the page's clearing, T12
+  the duplicate's words; the shared `call`'s Error carries the refusal code), `revoke-code` (T8 the cause code, T9 the Google fake's
+  switches), `install-steady-clock` (D3; adversary review: no blocker), `snapshot-ids` (D2) and `proof-coalesce` (D1). Authorised
+  S-795 edits: `17311c8` (`test/box-key.test.ts`, the `boxMade` fixture line), `d2d0dbe` (the box-key world moved verbatim to
+  `test/support/box-key-world.ts`), `2481438` (`test/control-read.test.ts`, `live_generations` in the exact keys), `520efbc`
+  (`test/approval-binding.test.ts`, a one-minute advance between two refusals). Test count 2203 to 2248.
+- `spare-daily` (`5c69e31`..`7e36634`) and `spare-upkeep` (`330f272`..`170e408`): KBOX-73. Rulings `a727620` and `07ab758`;
+  authorised edits `30fbdbe` (the newest-version pin moved to `test/migrations-v5.test.ts`) and `9bafc7b` (`settleWithoutTick`).
+- Earlier landings (`spare-inactive`, `spare-take`, `spare-paste` with `retire-rev6-pins` commit B, `spare-store` with commit A,
+  `spare-control`/`spare-watch`/`spare-delete`, `google-jwks`, `paste-guards`, `pending-watch`, the spec revisions): see `git log`.
