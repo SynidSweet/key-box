@@ -43,8 +43,8 @@ export interface InstallPaths {
   readonly bootIdFile: string;
 }
 
-/** The three long-running units, as kb-install sees them. Each call is bounded by `until` (clock ms), which kb-install
- * takes from the time its run has left. */
+/** The three long-running units, as kb-install sees them. Each call is bounded by `until`, which kb-install takes from the
+ * time its run has left: `until` is in ms of the installer's `clock`, and the units compare it on that same clock. */
 export interface ReleaseUnits {
   restart(until: number): Promise<void>;
   /** True when both processes answer `GET /healthz` with this release within 60 s of the restart and before `until`. */
@@ -71,7 +71,10 @@ export interface InstallHooks {
 export interface InstallerDeps {
   readonly paths: InstallPaths;
   readonly units: ReleaseUnits;
+  /** The clock of every budget and of every `until`. kb-install gives it the steady clock, and gives the units the same object. */
   readonly clock: Clock;
+  /** The wall clock, for the times shared with core or read by a person; absent, `clock`. */
+  readonly wall?: Clock;
   readonly wordlist: readonly string[];
   readonly hooks?: InstallHooks;
   /** The domain the box was made for (KB_DOMAIN); setup for any other, or with none configured, is refused `domain`. */
@@ -142,11 +145,13 @@ export async function runInstaller(deps: InstallerDeps): Promise<readonly { read
   const hooks = deps.hooks ?? {};
   const authenticated = deps.timeAuthenticated?.() ?? true;
   const runDeadline = deps.clock.now() + RUN_BUDGET_MS;
+  // Only a request's deadline, a recovery code's age and the set-aside record's name read the wall clock (KBOX-6).
+  const wall = deps.wall ?? deps.clock;
   const syncDir = deps.syncDir ?? syncDirectory;
   const noCodes = (): never => {
     throw new Error('kb-install checks codes and never makes one');
   };
-  const codes = createCodeRoot({ dir: paths.codesDir, sink: noCodes, random: { bytes: noCodes }, clock: deps.clock, wordlist: deps.wordlist });
+  const codes = createCodeRoot({ dir: paths.codesDir, sink: noCodes, random: { bytes: noCodes }, clock: wall, wordlist: deps.wordlist });
 
   // --- results, trust.json and the running release ------------------------------------------------------------------
   const writeResult = (name: string, result: RootResult): void => {
@@ -362,7 +367,7 @@ export async function runInstaller(deps: InstallerDeps): Promise<readonly { read
   /** A record root cannot act on (torn, its base gone, or not matching `current`) is set aside unchanged for a later look,
    * `current` is left as it is and a fixed code is journalled: the run goes on to serve requests, never wedged by it. */
   const setAside = (): void => {
-    renameSync(switchingFile, join(paths.results, `switching.bad-${deps.clock.now()}`));
+    renameSync(switchingFile, join(paths.results, `switching.bad-${wall.now()}`));
     syncDir(paths.results);
     deps.journal?.('switching_bad');
   };
@@ -444,7 +449,7 @@ export async function runInstaller(deps: InstallerDeps): Promise<readonly { read
   const trustChange = (req: Exclude<ReturnType<typeof parseRootRequest>, { ok: false }>['request']): `refused:${TrustRefusal}` | 'applied' => {
     if (req.kind !== 'trust') return 'refused:bad_request';
     // Past its deadline core has answered `timeout`; applying it now would leave core's table and trust.json apart.
-    if (req.deadline !== undefined && deps.clock.now() > req.deadline) return 'refused:late';
+    if (req.deadline !== undefined && wall.now() > req.deadline) return 'refused:late';
     const current = readTrust();
     const keysDecode = (list: readonly TrustApprover[]): boolean => list.every((a) => approverKeys(a) !== undefined);
     switch (req.change) {

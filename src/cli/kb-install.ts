@@ -7,10 +7,11 @@ import { isAbsolute } from 'node:path';
 import { DOMAIN_NAME } from '../pure/actions.ts';
 import { parseWordlist } from '../pure/codes.ts';
 import { TIME_OK_FILE } from '../pure/time-gate.ts';
-import { systemClock, systemScheduler } from '../shell/clock.ts';
+import { steadyClock, systemClock, systemScheduler } from '../shell/clock.ts';
+import { wireInstaller } from '../shell/install-wiring.ts';
 import { runInstaller } from '../shell/installer.ts';
 import type { InstallPaths } from '../shell/installer.ts';
-import { FOR_UPDATE, SELF_CHECK, systemdUnits } from '../shell/systemd.ts';
+import { FOR_UPDATE, SELF_CHECK } from '../shell/systemd.ts';
 
 const absolute = (value: string | undefined, fallback: string): string => {
   const path = value ?? fallback;
@@ -45,15 +46,20 @@ async function main(): Promise<number> {
   const wordlist = readWordlist();
   // The deploy unit sets it (the time gate); unset, as in the tests, there is no gate.
   const timeOkFile = env['KB_TIME_OK_FILE'];
-  const units = systemdUnits({
+  const units = {
     systemctl: absolute(env['KB_SYSTEMCTL'], '/usr/bin/systemctl'),
     units: ['keybox.service', 'keyrelay.service', 'caddy.service'],
     healthSockets: [absolute(env['KB_CORE_SOCKET'], '/run/keybox/http.sock'), absolute(env['KB_RELAY_SOCKET'], '/run/keyrelay/http.sock')],
-    clock: systemClock,
     ...(timeOkFile === undefined ? {} : { timeOkFile }),
-    wait: (ms) => new Promise<void>((resolve) => void systemScheduler.after(ms, resolve)),
-  });
-  const answered = await runInstaller({ paths, units, clock: systemClock, wordlist, domain: readDomain(env), ...(timeOkFile === undefined ? {} : { timeAuthenticated: () => existsSync(timeOkFile) }), journal: (code) => void process.stderr.write(`kb-install: ${code}\n`) });
+    wait: (ms: number) => new Promise<void>((resolve) => void systemScheduler.after(ms, resolve)),
+  };
+  // KBOX-6: every budget and every unit bound on one steady clock, made here at start; the wall clock for shared times only.
+  const answered = await runInstaller(
+    wireInstaller(
+      { paths, units, wordlist, domain: readDomain(env), ...(timeOkFile === undefined ? {} : { timeAuthenticated: () => existsSync(timeOkFile) }), journal: (code) => void process.stderr.write(`kb-install: ${code}\n`) },
+      { wall: systemClock, steady: steadyClock() },
+    ),
+  );
   process.stdout.write(`kb-install: ${answered.length} answered\n`);
   return 0;
 }
