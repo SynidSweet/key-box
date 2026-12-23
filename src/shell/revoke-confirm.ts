@@ -8,8 +8,9 @@ import type { KeyKind } from '../ports/issuer.ts';
 import type { KeyLocation, Lent, PlatformId, PlatformKeyId } from '../ports/types.ts';
 import { confirmDead } from '../pure/rotation-machine.ts';
 import type { Evidence } from '../pure/rotation-machine.ts';
-import { tryLend, verifierFor, verifyTargetOf } from './rotation-ports.ts';
+import { tryLend, verifierFor } from './rotation-ports.ts';
 import type { PlatformKit } from './rotation-ports.ts';
+import { hintMember, verifyTargetAt } from './verifier-ask.ts';
 import type { Vault } from '../ports/vault.ts';
 import type { GenRow, KeyHead, KeyInfo } from './rotation-store.ts';
 
@@ -67,7 +68,7 @@ export function revokeTargetOf(vault: Pick<Vault, 'lend'>, head: Pick<KeyHead, '
     scopeItems: info?.scopeItems ?? [],
     value: value.ok ? value.value : undefined,
     master,
-    ...(info?.verifyHint === undefined ? {} : { hint: info.verifyHint }),
+    ...hintMember(info?.verifyHint),
   };
 }
 
@@ -113,7 +114,7 @@ export async function confirmRevoked(target: RevokeTarget, listing: boolean): Pr
       const statuses = kit.revoked?.statuses ?? [];
       if (verifier?.answerStatus === undefined || value === undefined) return false;
       const ask = verifier.answerStatus.bind(verifier);
-      const asked = verifyTargetOf(verifier, { platform: target.platform, at: target.at, ...(target.hint === undefined ? {} : { hint: target.hint }) }, target.master);
+      const asked = verifyTargetAt(verifier, { platform: target.platform, at: target.at, hint: target.hint }, target.master);
       const answer = await settled(() => ask(value, asked));
       return answer.ok && statuses.includes(answer.value);
     }
@@ -133,7 +134,7 @@ async function platformSaysRefused(target: RevokeTarget): Promise<boolean> {
   const { kit, id, value } = target;
   const verifier = verifierFor(kit, { scopeItems: target.scopeItems, at: target.at });
   if (verifier !== undefined && value !== undefined) {
-    const asked = verifyTargetOf(verifier, { platform: target.platform, at: target.at, ...(target.hint === undefined ? {} : { hint: target.hint }) }, target.master);
+    const asked = verifyTargetAt(verifier, { platform: target.platform, at: target.at, hint: target.hint }, target.master);
     const verdict = await settled(() => verifier.verify(value, asked));
     const evidence: Evidence = { by: 'verifier', verdict: verdict.ok ? verdict.value : 'unreachable' };
     return confirmDead(evidence);

@@ -28,6 +28,7 @@ import { confirmRevoked, enderOf, revokeAndConfirm } from './revoke-confirm.ts';
 import type { Ender, RevokeTarget } from './revoke-confirm.ts';
 import { isPasteSource, kindOfStored, kitFor, overlapOf, rotationSourceOf, setterOf, storedPlacement, tryLend, verifierFor, verifyTargetOf } from './rotation-ports.ts';
 import type { MasterResult, PlatformKit, PlatformSource, Point } from './rotation-ports.ts';
+import { hintMember } from './verifier-ask.ts';
 import type { DestinationRow, KeyHead, KeyInfo, Receipt, RotationStore, RunOrigin, RunRow } from './rotation-store.ts';
 import type { SpareTaker } from './spare-take.ts';
 
@@ -461,8 +462,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
   /** The key's stored verify hint as a `VerifyTarget`/`RevokeTarget` member (KBOX-40), or nothing. */
   function hintOf(keyref: string): { readonly hint?: string } {
-    const hint = store.keyInfo(keyref)?.verifyHint;
-    return hint === undefined ? {} : { hint };
+    return hintMember(store.keyInfo(keyref)?.verifyHint);
   }
 
   async function attempt0<T extends 'ok' | 'rejected' | 'unreachable'>(call: () => Promise<T>): Promise<T | 'unreachable'> {

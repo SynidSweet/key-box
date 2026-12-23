@@ -18,8 +18,9 @@ import { VaultError } from '../pure/errors.ts';
 import { SPARE_NOTICES } from '../pure/schemas.ts';
 import { ACTIVATION_SETTLE_MS, ACTIVATION_SETTLE_TRIES, settleable, spareRef } from '../pure/spares.ts';
 import type { PlatformState } from '../pure/spares.ts';
-import { kindOfStored, kitFor, verifierFor, verifyTargetOf } from './rotation-ports.ts';
+import { kindOfStored, kitFor, verifierFor } from './rotation-ports.ts';
 import type { PlatformSource } from './rotation-ports.ts';
+import { askOnce, verifyTargetAt } from './verifier-ask.ts';
 import type { KeyHead, KeyInfo, RotationStore } from './rotation-store.ts';
 import type { Spare, SpareStore } from './spare-store.ts';
 
@@ -162,12 +163,7 @@ export function createSpareSettle(deps: SpareSettleDeps): SpareSettle {
 
   /** One verifier ask with the spare's value. As at KBOX-71 (e), a verifier that throws has not answered. */
   async function ask(t: Target, value: Lent): Promise<Verdict> {
-    try {
-      const target = verifyTargetOf(t.verifier, { platform: t.head.platform, at: t.info.location, ...(t.info.verifyHint === undefined ? {} : { hint: t.info.verifyHint }) }, t.master);
-      return await t.verifier.verify(value, target);
-    } catch {
-      return 'unreachable';
-    }
+    return askOnce(t.verifier, value, verifyTargetAt(t.verifier, { platform: t.head.platform, at: t.info.location, hint: t.info.verifyHint }, t.master));
   }
 
   /** One status call, audited as it is answered (`spare.state_set`, never a value); an audit write that throws is carried, never in the way of what follows. */

@@ -3,8 +3,8 @@
 import type { KeyKind, Verifier } from '../ports/issuer.ts';
 import type { KeyLocation } from '../ports/types.ts';
 import { makeLent } from '../pure/lent.ts';
-import { verifyTargetOf } from './rotation-ports.ts';
 import type { PlatformSource } from './rotation-ports.ts';
+import { askOnce, masterFor, verifyTargetAt } from './verifier-ask.ts';
 
 /** The core length floor of KBOX-12 (open point 2: one constant). */
 export const PASTE_FLOOR_BYTES = 16;
@@ -26,9 +26,8 @@ export async function askVerifier(source: Pick<PlatformSource, 'master'>, verifi
   const bytes = Uint8Array.from(Buffer.from(value, 'utf8'));
   try {
     const lent = makeLent('paste:1', () => Uint8Array.from(bytes));
-    const chosen = verifier.needsMaster === true ? source.master(platform, kind.at, kind.scopeItems) : undefined;
-    const asked = verifyTargetOf(verifier, { platform, at, ...(hint === undefined ? {} : { hint }) }, chosen?.ok === true ? chosen.value : undefined);
-    return await verifier.verify(lent, asked).catch((): 'unreachable' => 'unreachable');
+    const chosen = masterFor(verifier, () => source.master(platform, kind.at, kind.scopeItems));
+    return await askOnce(verifier, lent, verifyTargetAt(verifier, { platform, at, hint }, chosen?.ok === true ? chosen.value : undefined));
   } finally {
     bytes.fill(0);
   }

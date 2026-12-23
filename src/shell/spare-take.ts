@@ -15,8 +15,9 @@ import { ApiError, VaultError } from '../pure/errors.ts';
 import { SPARE_NOTICES } from '../pure/schemas.ts';
 import { ACTIVATION_SETTLE_MS, ACTIVATION_SETTLE_TRIES, SPARE_DEATHS_PER_RUN, TAKE_DEATHS, spareRef, usable } from '../pure/spares.ts';
 import type { DeadCode } from '../pure/spares.ts';
-import { kindOfStored, kitFor, tryLend, verifierFor, verifyTargetOf } from './rotation-ports.ts';
+import { kindOfStored, kitFor, tryLend, verifierFor } from './rotation-ports.ts';
 import type { PlatformKit, PlatformSource, Point, SparePool } from './rotation-ports.ts';
+import { askOnce, masterFor, verifyTargetAt } from './verifier-ask.ts';
 import type { KeyHead, KeyInfo, RotationStore, RunRow } from './rotation-store.ts';
 import type { Spare, SpareStore } from './spare-store.ts';
 
@@ -171,17 +172,11 @@ export function createSpareTaker(deps: SpareTakerDeps): SpareTaker & SpareSweep 
     const verifier = verifierFor(kit, kindOfStored(info));
     // KBOX-58: no verifier applies to the key, so the step passes, as step 5 does.
     if (verifier === undefined) return 'ok';
-    const chosen = verifier.needsMaster === true ? deps.master(head.platform, info.location, info.scopeItems) : undefined;
+    const chosen = masterFor(verifier, () => deps.master(head.platform, info.location, info.scopeItems));
     if (chosen !== undefined && !chosen.ok) return failed(chosen.code);
-    const target = verifyTargetOf(verifier, { platform: head.platform, at: info.location, ...(info.verifyHint === undefined ? {} : { hint: info.verifyHint }) }, chosen?.ok === true ? chosen.value : undefined);
-    const ask = async (): Promise<'ok' | 'rejected' | 'unreachable'> => {
-      try {
-        return await verifier.verify(value, target);
-      } catch {
-        // As at step 5: a verifier that throws has not answered.
-        return 'unreachable';
-      }
-    };
+    const target = verifyTargetAt(verifier, { platform: head.platform, at: info.location, hint: info.verifyHint }, chosen?.ok === true ? chosen.value : undefined);
+    // As at step 5: a verifier that throws has not answered.
+    const ask = (): Promise<'ok' | 'rejected' | 'unreachable'> => askOnce(verifier, value, target);
     let verdict = await ask();
     for (let tries = 0; verdict === 'rejected' && activated && tries < ACTIVATION_SETTLE_TRIES; tries += 1) {
       await sleep(ACTIVATION_SETTLE_MS);

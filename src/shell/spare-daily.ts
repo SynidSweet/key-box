@@ -19,8 +19,9 @@ import { SPARE_NOTICES } from '../pure/schemas.ts';
 import { planBound, spareRef } from '../pure/spares.ts';
 import type { BoundPlan, DeadCode } from '../pure/spares.ts';
 import type { HeldValuesDeps } from './held-values.ts';
-import { isPasteSource, kindOfStored, kitFor, verifierFor, verifyTargetOf } from './rotation-ports.ts';
+import { isPasteSource, kindOfStored, kitFor, verifierFor } from './rotation-ports.ts';
 import type { PlatformKit, PlatformSource } from './rotation-ports.ts';
+import { askOnce, masterFor, verifyTargetAt } from './verifier-ask.ts';
 import type { KeyHead, KeyInfo, RotationStore } from './rotation-store.ts';
 import { isReservedName, noOtherFits, uniqueMatch } from './spare-binding.ts';
 import type { SettleStarter, SpareId } from './spare-settle.ts';
@@ -148,13 +149,8 @@ export function createSpareDaily(deps: SpareDailyDeps): SpareDaily {
   /** One verifier ask with the spare's value; a verifier that throws has not answered (as at KBOX-71 (e)). */
   async function ask(subject: Subject, verifier: Verifier, value: Lent): Promise<Verdict> {
     const { head, info } = subject;
-    const chosen = verifier.needsMaster === true ? deps.master(head.platform, info.location, info.scopeItems) : undefined;
-    const target = verifyTargetOf(verifier, { platform: head.platform, at: info.location, ...(info.verifyHint === undefined ? {} : { hint: info.verifyHint }) }, chosen?.ok === true ? chosen.value : undefined);
-    try {
-      return await verifier.verify(value, target);
-    } catch {
-      return 'unreachable';
-    }
+    const chosen = masterFor(verifier, () => deps.master(head.platform, info.location, info.scopeItems));
+    return askOnce(verifier, value, verifyTargetAt(verifier, { platform: head.platform, at: info.location, hint: info.verifyHint }, chosen?.ok === true ? chosen.value : undefined));
   }
 
   /**
