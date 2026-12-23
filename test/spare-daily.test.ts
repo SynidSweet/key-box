@@ -679,6 +679,22 @@ test('KBOX-73 an outside mark survives the end of a job that did not reach the s
   );
 });
 
+test('KBOX-73 an outside mark is consumed by the inactive call it was for: the next time the job switches the same spare off, the audit row says outside: false', async (t) => {
+  const { s, keyref } = await armed(t);
+  plant(s, 'DN04');
+  const spare = addSpare(s, keyref, 'DN04', { platformState: 'inactive' });
+  await sweep(s);
+  await finish(s);
+  // The take used the spare and returned it active: it is switched off once more, by the job on its own account.
+  relist(s, 'pk_DN04', { status: 'active' });
+  assert.equal(s.w.rotation.spares.setPlatformState(keyref, spare.seq, { status: 'held' }, 'active'), true);
+  await settleByTick(s);
+  assert.deepEqual(
+    audited(s.w, 'spare.state_set').map((e) => `${e.detail['to']} ${e.detail['outside']}`),
+    ['inactive true', 'inactive false'],
+  );
+});
+
 test('KBOX-73 an outside mark survives a check with no job to ask for: the next job that switches the spare off audits outside: true', async (t) => {
   const { s, keyref } = await armed(t);
   plant(s, 'DN03');
