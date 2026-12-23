@@ -22,16 +22,12 @@ async function versionThree(t: Parameters<typeof tempDir>[0]): Promise<string> {
   return path;
 }
 
-test('KBOX-56 KBOX-68 the newest meta.db version is 4', () => {
-  assert.equal(META_MIGRATIONS.length, 4);
-});
-
 test('KBOX-56 KBOX-68 a version-3 meta.db reaches version 4 with every row kept and an empty key_spares with the spec columns', async (t) => {
   const path = await versionThree(t);
   const db = openMetaDatabase(path, seededRandom(1));
   t.after(() => db.close());
-  assert.equal(versionOf(db), 4);
-  assert.deepEqual(columnsOf(db, 'key_spares'), COLUMNS);
+  assert.equal(versionOf(db), META_MIGRATIONS.length);
+  assert.deepEqual(columnsOf(db, 'key_spares'), [...COLUMNS, 'bind_undone_at']);
   assert.equal((db.prepare('SELECT count(*) AS n FROM key_spares').get() as { n: number }).n, 0);
   assert.equal((db.prepare('SELECT count(*) AS n FROM keys').get() as { n: number }).n, 1);
   const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'key_spares' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
@@ -68,5 +64,5 @@ test('KBOX-56 migration 4 is applied once: reopening a version-4 file changes no
   openMetaDatabase(path, seededRandom(1)).close();
   const db = openMetaDatabase(path, seededRandom(1));
   t.after(() => db.close());
-  assert.equal(versionOf(db), 4);
+  assert.equal(versionOf(db), META_MIGRATIONS.length);
 });
