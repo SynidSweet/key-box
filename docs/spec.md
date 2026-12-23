@@ -1,6 +1,6 @@
 # The key box: a small server that holds admin keys, passes on approved requests and changes keys on a schedule (spec, KBOX)
 
-Status: draft, not built. Source: the decided design `proof/api-keys-design.md` (revision 5, final) and its two verdicts (`api-keys-design.verdict.md`
+Status: built; release v2 is tag `v2`; revisions 6 to 10 are on main. Source: the decided design `proof/api-keys-design.md` (revision 5, final) and its two verdicts (`api-keys-design.verdict.md`
 UNSOUND, `api-keys-design.verdict2.md` SOUND WITH FIXES; the design's fixes answer both), under
 `/home/petter/.local/share/lanes/mission-control/`. This file makes the key box buildable and gateable; it does not redesign it. Owner rulings behind it
 (`mctl truth --scope mission-control`): S-702 to S-717; S-709 is in devbox scope. S-711 (account logins) is being amended by card C-692 to "an
@@ -857,6 +857,96 @@ The first rotation on the real project is the check. A wrong call shape fails cl
    - Recommended: a custom role with only `iam.workloadIdentityPoolProviders.update`. The account can then change a provider and nothing else; for example, a token taken from a stolen box cannot re-enable a pool that the runbook disabled.
    - Alternative: the predefined Workload Identity Pool Admin role. There is no custom role to make, but it also creates, deletes and re-enables pools and providers.
 
+## Revision 10 (tidy and design notes)
+
+Revisions 6 to 9 are built on main. This revision records the tidy work and three design notes that follow from them. It adds no rule; each amendment below is marked "Amended in revision 10" at the rule's own place. The Secret Manager destination's `remove` is left as it is, and revision 11 takes it up (the last subsection).
+
+**Amendments, each also marked "Amended in revision 10" at the rule's own place.**
+
+**`KBOX-58`, one module asks the verifier (a note; no rule changes).**
+
+The verifier is asked through one module, `src/shell/verifier-ask.ts`:
+- `hintMember(hint)` turns a stored verify hint into a target member: `{}` when it is undefined (the member is absent, not undefined), `{ hint }` otherwise. Every verify target and every revoke target takes its hint through it.
+- `verifyTargetAt(verifier, { platform, at, hint }, master)` builds a verify target. The master is added only through `verifyTargetOf` (`rotation-ports.ts:184`, still the one place a master reaches a verifier).
+- `askOnce(verifier, value, target)` answers the verifier's verdict, or `unreachable` when `verify` throws, whether it throws synchronously or rejects.
+- `masterFor(verifier, choose)` calls `choose()` only for a verifier that declares `needsMaster`.
+
+The take, the settle job, the daily check and the paste checks ask through `askOnce`. Each caller keeps its own policy for a refused master, for retries, and for where the value comes from.
+
+One observable change: a verifier that throws synchronously on the paste path now answers `unreachable`, which `askVerifier`'s doc comment already promises. Today, `.catch` on a call that throws before it returns a promise lets the throw escape (`paste-checks.ts:31`).
+
+**`KBOX-4`, `lend` and a fault.**
+
+`lend` answers `unknown_key` only when the generation's file is not there: the path does not exist (ENOENT) or a component of it is not a directory (ENOTDIR). Any other failure to stat the file (a permission fault, EIO, a symlink loop) is `read_failed` with the OS code, and is never "absent". So a caller that reads `unknown_key` as absence (a spare marked `lost`, a value left out of the relay scanner or the share file) never acts on a fault.
+
+This fails closed on purpose, and widely. While any live generation or spare of any key cannot be read:
+- Every relayed response that needs a scan is refused: the scanner cannot be built, the lend server journals `lend_handler_failed`, and the caller gets an error, never an unscanned response.
+- Every share rebuild fails: each failed background refresh is audited as `share.refresh_failed`, the last share file stays, and the writer retries.
+- A spare take whose spare cannot be read throws out of the run's step (the take is not inside the step's retry): the run is audited `rotation.drive_failed`, marked failed (`rotation.failed`, with the owner's push for an admin or master key) and rolled back, and the rollback releases the claimed spare to `held`. A spare the take had already switched on stays `held` with its recorded state `active`; the settle job (`KBOX-72`) switches it off again where the platform holds spares inactive. No spare is marked dead and no `spare_lost` notice is sent.
+- The JWKS route answers its error while a published box-key generation cannot be read (the public key list is down until the fault clears).
+
+No new owner notice is added. The relay's callers see every refusal, a failed take reaches the owner through `rotation.failed`, and the journal and the audit log name the cause.
+
+**`KBOX-17`, the cause code of `rotation.revoke_unconfirmed`.**
+
+Every `rotation.revoke_unconfirmed` row carries `code`, the cause of the pass that wrote it, from a closed set:
+- `no_master` or `master_ambiguous`: no master could be chosen, so the box could neither end the old key nor see whether it had ended. Owner-ends rows carry this too.
+- `not_refused`: a master was chosen and the platform does not yet refuse the old key. Owner-ends rows included.
+- For the box key's retire, one code per publish verdict other than `ok`: `publish_refused` (for example a missing `kbox-wif` role or missing Token Creator), `publish_untrusted`, `publish_unreachable`, `publish_audience_form` or `publish_unconfigured`. `publish_failed` when the upload threw.
+
+The map from publish verdicts to codes is exhaustive, so a new verdict fails the typecheck, never the audit write. The row count is unchanged: one per run for a key the box ends itself, one per attempt for owner-ends. Accepted limit: if the cause changes within the run of a key the box ends itself, only the first cause is recorded.
+
+`test/fakes/google.ts` gains `withholdWif` and `providerRole`; their defaults are unchanged.
+
+**`KBOX-23`, the box-key publisher check.**
+
+The registry check also refuses an entry with `boxKeyPublisher` and no `boxKey` (`box_key_publisher_alone`). An architecture test holds that the only caller-`identity` adapter client in `src/` is the one `main-core.ts` builds.
+
+**`KBOX-30`, the live generations in the control snapshot.**
+
+Each key in `GET /api/meta` gains `live_generations`: one item per generation whose status is `current`, `grace` or `pending`, in generation order, each `{gen, status, platform_key_id}`. `platform_key_id` is the id the platform gave the key, or null when none is stored (a pasted generation, the box key). It is computed in the same read as `old_unproven`, appears only in `GET /api/meta`'s snapshot, and is never stored apart. Retired and failed generations are not listed. It carries ids only, never a value. The field is additive. Mission control's reader of this body is specced on its side.
+
+**`KBOX-6`, the steady clock.**
+
+kb-install runs on two clocks. A steady clock is the wall time read once when kb-install starts, advanced from then on by a monotonic clock that a wall-clock step does not move (`performance.now`). On it, kb-install sets and checks every budget: the run budget, the copy deadline and the time kept after the copy. Every bound it hands the units (the `until` of a restart, of the self-checks and of the health check) is set on it too, and the units compare those bounds on the same clock: kb-install hands one clock object to both. The wall clock is used only where a time is shared with core or read by a person: a request's `deadline` (`refused:late`), a recovery code's age, and the name of a set-aside switching record. Accepted limit: a step during a run moves those three by the size of the step, and the time gate already holds every request while the time is not authenticated.
+
+**`KBOX-6`, whole-millisecond timeouts.**
+
+A unit call that is bounded (`restart`, `selfCheck`, `joinCheck`) waits at most until its `until`, rounded up to a whole millisecond and at least 1 ms: a bound from a clock with fractions never makes the call itself fail.
+
+**"Fixed words on the box's pages", the paste page.**
+
+The phone page's clearing of values is tested in Node (`test/paste-page.test.ts`).
+
+A pasted value refused `duplicate` reads "Already in the box: not added again." on the paste page, for a spare field and for the one-key field alike. Other refusal codes keep their current display. The code in the answer (`duplicate`) is unchanged, so the API does not change.
+
+**Limits, stated and not rules: `proof.refused` rows.**
+
+`proof.refused` rows are coalesced per purpose and code, per minute of the box's clock (the minute is the row's `at` divided by 60 000, rounded down). The first refusal of a purpose and code in a minute writes its row at once, as today. Later refusals of that pair in the same minute write nothing and are counted in memory. The pair's next row, written at its first refusal in a later minute, carries `suppressed: n`, the refusals of that pair not written since its last row. With none suppressed, the field is absent. No timer runs and nothing is written at stop. Accepted limits: a count still pending when core restarts is lost, and a count whose pair is never refused again is never written. Each refusal's answer to the caller is unchanged. The counts hold at most one entry per purpose and code.
+
+**Marker lines.** Each marker is placed at the end of its rule, or at the end of the line it amends.
+
+- `KBOX-58`: "**Amended in revision 10:** the verifier is asked through one module. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-58`."
+- `KBOX-4`: "**Amended in revision 10:** `lend` answers `unknown_key` only for an absent file; any other fault is `read_failed`. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-4`."
+- `KBOX-17`: "**Amended in revision 10:** every `rotation.revoke_unconfirmed` row carries a cause code. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-17`."
+- `KBOX-51`: "**Amended in revision 10:** step 10's `rotation.revoke_unconfirmed` row carries a cause code. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-17`."
+- `KBOX-55`: "**Amended in revision 10:** the retire's `rotation.revoke_unconfirmed` row carries a cause code. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-17`."
+- `KBOX-23`: "**Amended in revision 10:** an entry with `boxKeyPublisher` and no `boxKey` is refused (`box_key_publisher_alone`). See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-23`."
+- `KBOX-47`: "**Amended in revision 10:** one architecture test holds the only caller-`identity` adapter client. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-23`."
+- `KBOX-30`: "**Amended in revision 10:** `GET /api/meta` lists each key's live generations. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-30`."
+- `KBOX-6`: "**Amended in revision 10:** kb-install's budgets run on one steady clock, and bounded unit calls round their timeout up. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-6`."
+
+**Left for revision 11.**
+
+The Secret Manager destination's `remove` still answers `remove_unsupported`, so a create run whose rollback must remove a Secret Manager push holds. It is retried with backoff and is never counted as rolled back. Revision 11, with power-generator's relay asks (the destination's only user), decides:
+1. The rule a destination's remove follows. Today it is only the port's comment, "absent counts as done", and no rule in this spec states it.
+2. Which versions are removed. A run pushes again on every pass and on a resume, and the receipt keeps only the last version, so destroying the receipt's version can leave an earlier copy of the value stored.
+3. Destroy or disable. Disable leaves the payload readable again by whoever re-enables it. Destroy cannot be undone.
+4. How "done" is proven. The `:destroy` path and method are probed off the box before any destroy ships (a fake bearer answered 401, against a 404 control). A 404 is never taken as done without reading the version.
+5. The permissions the box's token needs (destroying and reading versions), and the fixed code a token without them answers.
+6. The owner's way out of a run held today, and the case of a push whose outcome was unknown (no version recorded).
+
+
 ## In plain words
 
 The key box is a small computer of its own, the owner's Raspberry Pi at home, reached only over the owner's Tailscale network, that holds the keys which could do real damage: the admin keys and the keys that make
@@ -988,6 +1078,8 @@ everywhere; the Vercel redeployer's `ready` works in a new process from the `Dep
 
 **Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-4`.
 
+**Amended in revision 10:** `lend` answers `unknown_key` only for an absent file; any other fault is `read_failed`. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-4`.
+
 **`KBOX-5` The metadata database never holds a value, by construction.** Source: design §1.2. Values live only under the vault directory. The metadata
 database (`meta.db`: keys, classes, grants, destinations, schedules, rotation state, approvals, coverage, machine token hashes) is exported in full through
 the machine API. A second database file (`private.db`) holds Web Push subscriptions, the setup phrase and approver credentials and is **never exported**; no
@@ -1040,6 +1132,8 @@ or relay-scope token is refused; a snapshot taken during a write is consistent w
 final state); the canary is absent.
 
 **Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-30`.
+
+**Amended in revision 10:** `GET /api/meta` lists each key's live generations. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-30`.
 
 **`KBOX-31` Events and the long poll.** Source: design §1.1 (Notifier), §2, §6.3; shapes decided here. Events are append-only rows `{seq, at, kind, data}` in
 `meta.db`, `seq` a strictly increasing integer from 1. `GET /api/events?since=<seq>&epoch=<epoch>` (scope `control`; `epoch` optional) answers at once with the events after `since` if there are
@@ -1249,6 +1343,8 @@ update page carries the fixed sentence byte for byte; the hash matches a vector 
 
 **Amended in revision 5:** the time gate (`/run/keybox-time/ok`, `KB_TIME_OK_FILE`), the `--self-check --for-update` check and `joinCheck`. See "Revision 5 (Raspberry Pi and Tailscale)", Amendments.
 
+**Amended in revision 10:** kb-install's budgets run on one steady clock, and bounded unit calls round their timeout up. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-6`.
+
 **`KBOX-21` Not looking idle.** Source: design §8. Oracle may reclaim an Always Free instance when, over 7 days, CPU p95, network and (A1 only) memory are all
 under 20% (VERIFIED); whether pay-as-you-go accounts are exempt is UNVERIFIED, so the box assumes they are not. The A1 box is 1 OCPU and 2 GB. kb-core keeps a
 touched working reserve so memory use stays above 30% of `MemTotal` (the design says above 25%; the 5 points of margin are decided here). Core's idle watch reads the `/proc` files its runtime names (the system runtime names `/proc`); a core started with a runtime that names none (an in-process test core) runs no idle watch and holds no reserve. It computes
@@ -1385,6 +1481,8 @@ widening refusal; the deny test harness itself fails when a sample is allowed (p
 An entry's `location` declares only `region` and `project`; a `project-host` relay profile's entry declares `project` naming a host, and an entry with a host-naming field has a `locationProver`; a `verifyHints` list has unique `[a-z0-9_]{1,32}` names; each `masterItems` entry is a scope-item prefix ending in `:`; no file under `src/platforms/<id>/` imports `src/platforms/registry.ts` (`RegistryDeps` is in `src/ports/platform.ts`).
 Test (`test/registry.test.ts`): a fixture platform that breaks each check (including one listing `Range`) fails startup with a fixed code naming the platform; the real registry passes; each new check has a fixture that fails it; the arch test refuses an adapter importing the registry.
 
+**Amended in revision 10:** an entry with `boxKeyPublisher` and no `boxKey` is refused (`box_key_publisher_alone`). See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-23`.
+
 **`KBOX-32` The relay endpoint and the pass: what agents and `with-keys` rely on.** Source: design §2, §4; shapes decided here. A pass is a relay token as in
 `KBOX-10`, generated on the machine. It is carried in the profile's declared header(s) (OpenAI: `Authorization: Bearer <pass>`; Supabase: `apikey: <pass>`, and
 `Authorization: Bearer <pass>`, which supabase-js also sends; Google: `Authorization: Bearer <pass>`). Relay URL: `https://api.keys.<domain>/r/<address>/<path>` (`<address>` as in `KBOX-13`);
@@ -1407,6 +1505,8 @@ the production wiring is run against literal-IP URLs without opening any socket 
 **Amended in revision 7:** caller `update` also reaches `release-assets.githubusercontent.com`. See "Revision 7 (the release asset host)", Amendments, row `KBOX-47`.
 
 **Amended in revision 9:** caller `identity` is a listed caller, and relay and adapter are refused `iam.googleapis.com` because no relay profile or entry names it. See "Revision 9 (publishing the box key's JWKS to Google)", Amendments, row `KBOX-47`.
+
+**Amended in revision 10:** one architecture test holds the only caller-`identity` adapter client. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-23`.
 
 ### Unit `rotate`: the orchestrator, reconcile, the scheduler, the paste source, key issue and deliveries
 
@@ -1431,6 +1531,8 @@ back); a second run for the same key is refused; a pasted old generation on an e
 
 **Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-51`.
 
+**Amended in revision 10:** step 10's `rotation.revoke_unconfirmed` row carries a cause code. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-17`.
+
 **`KBOX-17` Failure keeps the old key.** Source: design §5.2. A failure at steps 3 to 8 rolls back: re-push generation N to the destinations already changed and redeploy those that were
 redeployed; end N+1 at the platform (if issued) and hear the platform's word on it as in step 10. A generation the platform issued, or the owner pasted, then becomes `grace` (watched until the proof watch retires it, `KBOX-51`): its value stays in the vault, the relay's scanner and the share file (`KBOX-33`) look for it, `GET /api/meta` counts it in `old_unproven`, and each sweep ends it through the entry's `retirer` where there is one, handed the value, retiring it only on proven evidence twice at least 60 s apart; with no retirer it waits for the owner to end it (no push and no notice beyond the failed run's one). The owner made a pasted key at the platform and the rollback ends nothing there, so it may still work. A generation is marked `failed` and its value deleted only when its issuer is `overlap: false` and the run holds a `platform_set` receipt (the box set the value and the rollback has set the old one back, so the new one stops working by the platform's one-value rule); every other new generation becomes `grace` (paste-rollback, 2026-11-13). Residual: a pasted value the platform never took (a typo) also lingers until its platform declares revoked evidence, and so does an `overlap: false` value the box chose that failed before reaching the platform (no receipt, so the box cannot tell it from a paste). A failed create run (no N) so leaves its issued key a `grace` generation: it may be live at the platform, and a delete of that key answers `cannot_confirm` until its platform declares revoked evidence (`KBOX-62`). The owner gets **one notice** per failed run: a Web Push for admin and master keys
 and a `rotation.failed` event (mission control raises the desk card) for every class; it names the step and the names-only reason and confirms the old key still works. A failure at
@@ -1442,6 +1544,8 @@ named notice only for that destination; the retry schedule on `FakeClock`; the c
 **Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-17`.
 
 **Amended in revision 9:** a run's `attempts` restart at 0 on every change of step. See "Revision 9 (publishing the box key's JWKS to Google)", Amendments, row `KBOX-17`.
+
+**Amended in revision 10:** every `rotation.revoke_unconfirmed` row carries a cause code. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-17`.
 
 **`KBOX-52` The scheduler.** Source: design §5.2. Each key has `rotateEvery` (90 days by default). The due date is the earlier of the schedule and `expiresAt - grace - 1 day`, moved earlier
 where needed so that at most one admin or master rotation falls due per day (a schedule, not a cap: a manual "replace now" is never held back). For an admin or master key "due" opens
@@ -1582,6 +1686,8 @@ A verifier that calls its platform with a token minted from the master declares 
 
 Test (`test/verifier-reach.test.ts`): each row of that list over a two-kind fixture platform; the negative controls that a verifier without `appliesTo` is asked everywhere it was before, and that a verifier which applies but is unreachable leaves step 10 in `grace` without asking the lister; an arch check that no source file outside the kit builders reads a kit's or entry's `verifier` except through `verifierFor`, itself shown to find a planted read.
 
+**Amended in revision 10:** the verifier is asked through one module. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-58`.
+
 ### Unit `share`: the fingerprint file for the workstation guard
 
 **`KBOX-18` Key formats and watch coverage.** Source: design §5.6. The box computes each key's tier from the real stored value and the adapter's `shape` (prefix, alphabet, core length range, `random`), records it in
@@ -1705,6 +1811,8 @@ The run has no push and no redeploy. A failure rolls back as in `KBOX-17`, excep
 
 **Amended in revision 9:** the publish call behind its own port, its scope, `KB_OIDC_PROJECT`, the retries in `issuing`, the retire in `revoking`, and a rollback that makes no call. See "Revision 9 (publishing the box key's JWKS to Google)", Amendments, row `KBOX-55`.
 
+**Amended in revision 10:** the retire's `rotation.revoke_unconfirmed` row carries a cause code. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-17`.
+
 
 ### Unit `vercel`
 
@@ -1786,6 +1894,8 @@ Pinned in `src/pure/words.ts` and tested (`KBOX-8`): the update sentence of `KBO
 (`KBOX-16`); "enrol <label> for relay (request seen from <address>; the label and the address are not checked)" (`KBOX-11`); "open connections drop briefly" (`KBOX-17`); "response withheld: it carried a key" and "upstream refused the key" (`KBOX-14`); "These limits do
 not stop an approved update that is malicious." (`KBOX-46`); the two recovery cases (`KBOX-20`); "Apps still holding the old key fail until they redeploy.", "Machines granted it lose relay use, and the leak check on your workstations stops looking for its value. Its allow rules are kept." and "It stays an admin key." (`KBOX-60`); "Let the relay pass every request the <platform> profile allows with the key <keyref>." (`KBOX-61`); the six deletion page lines and the push lines A and B (`KBOX-62`).
 
+**Amended in revision 10:** a pasted value refused `duplicate` reads "Already in the box: not added again." on the paste page. See "Revision 10 (tidy and design notes)", Amendments, row "Fixed words on the box's pages".
+
 ## Journeys (one smoke test per journey, test-doctrine section 5)
 
 `test/journeys/` starts the real core and relay as separate processes on unix sockets in a temp directory, with `fakePlatform()` upstreams, a `FakeClock` where the process takes one, and `softAuthenticator()`: J1 setup then approve a rotation of an
@@ -1811,7 +1921,7 @@ Revision 5 (Raspberry Pi and Tailscale) changes these: R12 (Oracle reclaim) and 
 - Update budgets are measured once, at first boot; a card that slows with wear can make updates roll back (visible as `rolled_back`), and the remedy is then new hardware or a fresh install.
 - An approved update whose `kb-join` loads but never passes stops the box at its next boot; the self-check catches load failures only.
 - Deleting or renaming the box's machine frees or changes the name; the owner does either only in a runbook, with the passkey deleted in the same sitting.
-- The policy is written by agents: an adversarial one can deny service, give an agent page reach without any code, or let it write `proof.refused` audit rows to the card (the on-box rule matches port and interface, not source).
+- The policy is written by agents: an adversarial one can deny service, give an agent page reach without any code, or let it write `proof.refused` audit rows to the card (the on-box rule matches port and interface, not source). **Amended in revision 10:** `proof.refused` rows are coalesced. See "Revision 10 (tidy and design notes)", Amendments, paragraph `proof.refused` rows.
 - The bootstrap is root code written by agents, the same trust class as the box code, gated by review, the template-equality check and the H check, and by nothing on the box or by the owner.
 - 24.04 is the last Ubuntu LTS for a Pi 3 B+; a move to newer hardware or another OS is a dated follow-up, not built here.
 
