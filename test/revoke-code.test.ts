@@ -42,12 +42,12 @@ test('KBOX-55 KBOX-17 a kbox-wif without Token Creator at retire records code pu
 });
 
 /** Rotates a seeded key to its grace, then lets the step-10 retries run. */
-async function stalledAtStepTen(t: TestContext, options: WorldOptions, noMaster: boolean): Promise<RotationWorld> {
+async function stalledAtStepTen(t: TestContext, options: WorldOptions, fault: 'noMaster' | 'masterAmbiguous' | undefined): Promise<RotationWorld> {
   const w = await rotationWorld(t, options);
   const keyref = await w.seedKey();
   w.orch.start({ keyref, origin: 'owner' });
   await w.orch.idle();
-  w.faults.noMaster = noMaster;
+  if (fault !== undefined) w.faults[fault] = true;
   w.clock.advance(24 * HOUR);
   await w.orch.idle();
   for (const minutes of [1, 2, 4]) {
@@ -62,10 +62,12 @@ const alwaysLive: WorldOptions = {
 };
 
 test('KBOX-51 a step-10 stall of an issuer key records code not_refused; with no master it records the master\'s code', async (t) => {
-  const refusing = await stalledAtStepTen(t, alwaysLive, false);
+  const refusing = await stalledAtStepTen(t, alwaysLive, undefined);
   assert.deepEqual(codesOf(refusing), ['not_refused'], 'once for the run');
-  const masterless = await stalledAtStepTen(t, {}, true);
+  const masterless = await stalledAtStepTen(t, {}, 'noMaster');
+  const ambiguous = await stalledAtStepTen(t, {}, 'masterAmbiguous');
   assert.deepEqual(codesOf(masterless), ['no_master']);
+  assert.deepEqual(codesOf(ambiguous), ['master_ambiguous']);
 });
 
 test('KBOX-51 an owner-ends stall records reason owner_ends with code not_refused, and with no master the master\'s code', async (t) => {
