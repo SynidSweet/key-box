@@ -213,7 +213,7 @@ export const AUDIT_SCHEMAS = {
   'approval.decided': { decision: oneOf('approved', 'denied', 'expired') },
   'approval.executed': { result: oneOf('done', 'failed'), reason_code: text(CODE) },
   /** A passkey assertion or device signature that did not hold: the purpose and a fixed code, nothing of the proof. */
-  'proof.refused': { purpose: oneOf('view', 'op', 'register', 'decide'), code: text(CODE) },
+  'proof.refused': { purpose: oneOf('view', 'op', 'register', 'decide'), code: text(CODE), suppressed: optional(int(1)) },
   'view.opened': {},
   'approver.registered': { via: oneOf('setup', 'recovery', 'approver_add') },
   'approver.removed': { via: oneOf('recovery', 'approver_remove') },

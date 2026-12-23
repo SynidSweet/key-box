@@ -17,6 +17,8 @@ import { ApiError } from '../pure/errors.ts';
 import { approverAddOf } from '../pure/actions.ts';
 import type { ApproverAdd } from '../pure/actions.ts';
 import { PROPOSAL_TTL_MS } from '../pure/slots.ts';
+import { coalesce, minuteOf } from '../pure/refusal-coalesce.ts';
+import type { CoalesceState } from '../pure/refusal-coalesce.ts';
 import type { Parsed } from '../pure/schemas.ts';
 
 /** A page's nonce is good this long (decided here: long enough to read a page, short enough to be useless later). */
@@ -183,8 +185,15 @@ export function createApprovers(deps: ApproversDeps): Approvers {
     for (const [n, at] of spent) if (now - at > NONCE_TTL_MS) spent.delete(n);
     for (const [c, v] of views) if (v.until <= now) views.delete(c);
   };
+  /** Per purpose and code (every code is a literal or a closed union of the verifier, so the keys are few): when a row was last written and how many refusals it has not covered. */
+  let refusals: CoalesceState = new Map();
   const refuse = (purpose: NoncePurpose, code: string): ProofCheck => {
-    deps.audit.append({ action: 'proof.refused', subject: 'approver', at: deps.clock.now(), detail: { purpose: purpose.kind, code } });
+    const at = deps.clock.now();
+    const step = coalesce(refusals, `${purpose.kind}\u0000${code}`, minuteOf(at));
+    refusals = step.next;
+    if (step.write) {
+      deps.audit.append({ action: 'proof.refused', subject: 'approver', at, detail: { purpose: purpose.kind, code, ...(step.suppressed > 0 ? { suppressed: step.suppressed } : {}) } });
+    }
     return { ok: false, code };
   };
 
