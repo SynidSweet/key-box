@@ -138,3 +138,15 @@ export function seedKey(core: CoreParts, key: NewKey): void {
 function storeKeyInfo(core: CoreParts, clock: TimedClock, keyref: string, at: KeyLocation): void {
   createRotationStore(core.db, clock, core.hub).putKeyInfo(keyref, { scopeItems: [], location: at, rotatedAt: clock.now(), markAdmin: false });
 }
+
+/** Whether the relay's scanner withholds `text` from a response of `keyref` to the machine holding `pass`: a scan of one JSON body that echoes it. */
+export async function scanHits(w: LendWorld, pass: string, keyref: string, text: string): Promise<boolean> {
+  const opened = await w.client.scan({ op: 'scan', token_hash: hashToken(pass), keyref });
+  if (!opened.ok) throw new Error('the scan was refused');
+  try {
+    const step = await opened.session.feed(Buffer.from(`{"echo":"${text}"}`));
+    return step.kind === 'hit' || (await opened.session.end()).kind === 'hit';
+  } finally {
+    opened.session.close();
+  }
+}

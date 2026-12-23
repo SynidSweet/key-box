@@ -34,7 +34,9 @@ import { createSparePaste } from './spare-paste.ts';
 import { createSpareDaily } from './spare-daily.ts';
 import type { SpareDaily } from './spare-daily.ts';
 import { createSpareSettle } from './spare-settle.ts';
+import type { SpareSettle } from './spare-settle.ts';
 import { createSpareStore } from './spare-store.ts';
+import { createSpareUpkeep } from './spare-upkeep.ts';
 import type { SpareStore } from './spare-store.ts';
 import { createRotationStore } from './rotation-store.ts';
 import type { KeyHead, RotationStore } from './rotation-store.ts';
@@ -87,6 +89,8 @@ export interface Rotation {
   readonly watch: ProofWatch;
   /** KBOX-73: the daily pool check, its own background job after each daily reconcile (and the start-up one), like the proof watch. */
   readonly daily: SpareDaily;
+  /** KBOX-72: the settle job the tick and a submit ask for. Exposed beside `watch` so a test starts it without the tick's sweep; `run()`'s stop stops it. */
+  readonly settle: Pick<SpareSettle, 'start' | 'idle'>;
   readonly paste: Paste;
   /** KBOX-62: the deletion's check, executor, page facts and start-up settle (its executor is also in `executors`). */
   readonly deletion: KeyDelete;
@@ -130,7 +134,7 @@ export function openRotation(deps: RotationDeps): Rotation {
   const sweep: SpareSweep = taker;
   const orchestrator = createOrchestrator({ ...deps.source, store, meta: parts.meta, vault: parts.vault, clock: deps.clock, scheduler: deps.scheduler, random: deps.random, audit: deps.audit, events: parts.events, push: deps.push, deletion: deletionDriver, spares: taker, ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }), ...(deps.federation === undefined ? {} : { federation: deps.federation }) });
   const reconciler = createReconciler({ ...deps.source, store, audit: deps.audit, events: parts.events, clock: deps.clock, orchestrator });
-  const watch = createProofWatch({ ...deps.source, store, ledgers, vault: parts.vault, audit: deps.audit, clock: deps.clock, scheduler: deps.scheduler });
+  const watch = createProofWatch({ ...deps.source, store, ledgers, spares, vault: parts.vault, audit: deps.audit, clock: deps.clock, scheduler: deps.scheduler });
   /** KBOX-69, KBOX-62: the key has an open deletion or a pending `delete_key`, so no spare may join it. */
   const deleting = (keyref: string): boolean =>
     ledgers.isOpen(keyref) || deps.approvalRecords.pending('delete_key').some((a) => a.action.kind === 'delete_key' && a.action.keyref === keyref);
@@ -216,6 +220,18 @@ export function openRotation(deps: RotationDeps): Rotation {
     }
   };
   const faultOf = (subject: string, code: ScheduleFault): AuditEvent => ({ action: 'rotation.drive_failed', subject, at: deps.clock.now(), detail: { run_id: PART_OF[code], code } });
+  // KBOX-73: low water and the last three parts of the tick's sweep; the work of each key or ref is in its own guard.
+  const upkeep = createSpareUpkeep({
+    store,
+    spares,
+    vault: parts.vault,
+    paste,
+    refusal: (keyref) => sparePaste.openRefusal(keyref),
+    clock: deps.clock,
+    audit: deps.audit,
+    events: parts.events,
+    guard: (subject, work) => scheduled(subject, 'tick_failed', work),
+  });
 
   /**
    * KBOX-52 as amended by KBOX-71: whether a wait after the scheduler's last request for this slot still runs, whatever the key's source now
@@ -278,6 +294,10 @@ export function openRotation(deps: RotationDeps): Rotation {
     scheduled('tick', 'tick_failed', () => sweep.cleanTaken());
     // KBOX-72: the settle job is only asked for here (it never runs inside the tick); one already running is joined.
     scheduled('tick', 'tick_failed', () => settle.start());
+    // KBOX-73, the rest of the sweep: a row with no file is lost, a proven row's leftover file goes, a row of an erased key is key_gone.
+    scheduled('tick', 'tick_failed', () => upkeep.markLost());
+    scheduled('tick', 'tick_failed', () => upkeep.deleteProvenFiles());
+    scheduled('tick', 'tick_failed', () => upkeep.markKeyGone());
     scheduled('tick', 'tick_failed', () => {
       const now = deps.clock.now();
       const waiting = new Set(parts.meta.snapshot().approvals.map((a) => a.slot));
@@ -285,6 +305,8 @@ export function openRotation(deps: RotationDeps): Rotation {
       const due = dueDates(keys.map((k) => ({ keyref: k.keyref, class: k.class, rotateEveryDays: k.rotateEveryDays, graceHours: k.graceHours, lastRotatedAt: k.rotatedAt, expiresAt: k.expiresAt, manual: false })));
       for (const key of keys) scheduled(key.keyref, 'tick_failed', () => tickKey(key, now, due, waiting));
     });
+    // KBOX-73: low water, after the due keys (its own slot, so it never waits on theirs).
+    scheduled('tick', 'tick_failed', () => upkeep.lowWater());
     scheduled('tick', 'tick_failed', () => noticeStaleDeliveries(delivery));
   };
 
@@ -311,6 +333,7 @@ export function openRotation(deps: RotationDeps): Rotation {
     reconciler,
     watch,
     daily,
+    settle,
     paste,
     deletion,
     pageFacts,

@@ -59,7 +59,12 @@ const unreadable: Lent = { use: () => Promise.reject(new Error('the master store
  */
 export async function spareWorld(
   t: TestContext & Teardown,
-  o: { readonly proven?: (probes: Probes) => readonly string[]; readonly holdsInactive?: (probes: Probes) => readonly string[] } = {},
+  o: {
+    readonly proven?: (probes: Probes) => readonly string[];
+    readonly holdsInactive?: (probes: Probes) => readonly string[];
+    /** A fixture entry in place of the Anthropic one once its verifier and spare control are replaced (KBOX-73: an entry that declares revoked evidence). */
+    readonly entry?: (entry: PlatformEntry, fakes: { readonly control: SettleControl; readonly verifier: PlatformVerifier }) => PlatformEntry;
+  } = {},
 ): Promise<SpareWorld> {
   const real = createAnthropicEntry({ http: adapterHttpTo(await fakeAnthropic(t)) });
   const spares = real.spares;
@@ -71,8 +76,9 @@ export async function spareWorld(
   const stripeControl = new SettleControl({ bindsWith: [], holdsInactive: [] });
   const stripeVerifier = new PlatformVerifier(stripeControl);
   const proven = new Set(o.proven?.(probes) ?? []);
+  const anthropic: PlatformEntry = { ...real, verifier: verifier.verifier, spares: control, unverified: real.unverified.filter((p) => !proven.has(p)) };
   const entries: PlatformEntry[] = [
-    { ...real, verifier: verifier.verifier, spares: control, unverified: real.unverified.filter((p) => !proven.has(p)) },
+    o.entry?.(anthropic, { control, verifier }) ?? anthropic,
     { ...createStripeEntry({ http: adapterHttpTo(await fakeStripe(t)) }), verifier: stripeVerifier.verifier },
   ];
   const master: SpareWorld['master'] = { mode: 'one' };
@@ -157,6 +163,15 @@ export function recordState(s: SpareWorld, spare: Spare, state: PlatformState): 
  */
 export async function settleByTick(s: SpareWorld): Promise<number> {
   s.w.rotation.tick();
+  return finish(s);
+}
+
+/**
+ * Starts the settle job as the tick does (`rotation.settle.start()`) but without the tick, so the tick's sweep (which marks a row whose file is gone
+ * `lost`, KBOX-73) does not run, and works it to its end. Answers how many waits it made.
+ */
+export async function settleWithoutTick(s: SpareWorld): Promise<number> {
+  s.w.rotation.settle.start();
   return finish(s);
 }
 

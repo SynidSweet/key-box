@@ -484,6 +484,29 @@ Test (`test/spare-control.test.ts` for the port and adapter, `test/spare-inactiv
 
 No entry declares revoked evidence today, so dead spares stay held and watched by the relay scanner. This is the same named residual as `grace` generations.
 
+**Rulings at the spare-upkeep review (2026-12-23).** They amend low water, the sweep and the proof above where they say so.
+- **The proof never ends a key in use.** Before its end call on a dead spare, the watch compares the spare's value with every value the box holds in a generation file of any stored key. On a match, or if a file cannot be read, it makes no end call and asks only the evidence. A `duplicate` is one such case. Another arises when a keyref the earlier release erased is added again with one of its old spare values. A `key_gone` row is never settled: the watch skips it entirely, even once its keyref exists again ("it stays held").
+- **The proof's end answers are audited** (`spare.state_set`, `outside: false`), as the deletion's ender audits them (`KBOX-74`). They still decide nothing.
+- **One key's unreadable spare directory stops only that key** in the proof sweep: the dead-spare listing runs per key, in the key's guard.
+- **The settle job's absent-file rule keeps its test.** `test/spare-inactive.test.ts`'s "a spare whose value file is gone is left as it is" now starts the settle job without the tick's sweep. The `Rotation` exposes `settle` beside `watch`. The test keeps all four of its assertions, the row unchanged included. The tick's `lost` mark is proven in `test/spare-upkeep.test.ts`. This is an authorised edit of a landed test (S-795), in its own commit.
+- **The worker's readings that stand:** a `taken` row is never marked `key_gone`; the proof's spare port is optional for a watch built for generations alone; the sweep deletes a proven row's leftover file with no audit row; low water counts at the later of now and the due date (`LOW_WATER_GAP_MS`).
+- **Accepted limits.**
+  - A crash between the move to `proven` and the file delete loses that spare's `spare.proven` row, as a generation's `key.revoked` row can be lost.
+  - A vault whose spare root is missing makes every spare look `lost` in one tick. The platform keys stay live for the owner to end, and the box has lost its generations too.
+  - A keyref erased and added again while the earlier release runs is never marked `key_gone`: its old held rows join the new key's pool. A take still verifies each value against the new key's verifier.
+  - The proof's end call on a bound spare trusts the binding, as the deletion's ender and the take do. A wrong binding to a platform key the box does not hold can switch that key off. The audited answer shows it.
+- **Tests** (`test/spare-upkeep.test.ts`):
+  - a dead spare whose value is a stored key's current value gets no end call;
+  - a `key_gone` row of a keyref added again is never ended or proven;
+  - the proof's end answers are audited;
+  - one unreadable spare directory leaves the other keys' spares and the generations proven;
+  - the `key_gone` test asserts no `watch_failed` row;
+  - a spare of a key under an open deletion is skipped;
+  - a row that leaves `dead` between the two verdicts is neither proven nor deleted twice;
+  - a box task answered `done` within 30 days blocks the next ask;
+  - low water skips a key being deleted and a key that is not paste-source;
+  - a `key_gone` spare's value is withheld by the relay itself, through `lendWorld`'s `spares` option.
+
 Test (`test/spare-upkeep.test.ts`, new file; `FakeClock`):
 - low water opens exactly one task, a second tick opens none, and none opens within 30 days after the first or while any `add_spares` task of the key is pending, agent-opened included;
 - a spare expiring before the next due date does not count;
