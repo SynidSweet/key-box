@@ -151,10 +151,10 @@ export function createSpareDaily(deps: SpareDailyDeps): SpareDaily {
   }
 
   /**
-   * A held spare the platform is not holding off: unbound (no status call is ever made on it), or bound on an entry that keeps no spare inactive. One
-   * recorded inactive, or whose state the box does not know, is not asked: the verifier would reject it for being switched off.
+   * A held spare the platform is not holding off: unbound (no status call is ever made on it), or bound, recorded `active`, on an entry that keeps no
+   * spare inactive. A bound spare recorded `inactive` or `unknown` is not asked: the verifier would reject it for being switched off.
    */
-  const isLive = (spare: Spare, kit: PlatformKit): boolean => spare.status === 'held' && spare.platformState !== 'inactive' && (spare.platformKeyId === null || (spare.platformState === 'active' && kit.holdsInactive !== true));
+  const isLive = (spare: Spare, kit: PlatformKit): boolean => spare.status === 'held' && (spare.platformKeyId === null || (spare.platformState === 'active' && kit.holdsInactive !== true));
 
   async function verifyLive(subject: Subject, tally: Tally): Promise<void> {
     const verifier = verifierFor(subject.kit, kindOfStored(subject.info));
