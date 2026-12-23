@@ -166,6 +166,15 @@ export async function settleByTick(s: SpareWorld): Promise<number> {
   return finish(s);
 }
 
+/**
+ * Starts the settle job as the tick does (`rotation.settle.start()`) but without the tick, so the tick's sweep (which marks a row whose file is gone
+ * `lost`, KBOX-73) does not run, and works it to its end. Answers how many waits it made.
+ */
+export async function settleWithoutTick(s: SpareWorld): Promise<number> {
+  s.w.rotation.settle.start();
+  return finish(s);
+}
+
 /** Lets a job that has been started (by the tick or by a submit) run to its end, answering each wait it makes. */
 export async function finish(s: SpareWorld): Promise<number> {
   const { clock } = s.w;

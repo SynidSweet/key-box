@@ -3,14 +3,22 @@
 // platform of `test/fakes/spare-inactive-platform.ts`, a TimedClock for every wait. The daily pool check and the rebind (unit spare-daily) are not here.
 // Values are synthetic (`kbox-test` filler); no assertion reads a value out of an audit row or an event.
 import assert from 'node:assert/strict';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { REGISTRY } from '../src/platforms/registry.ts';
 import type { Vault } from '../src/ports/vault.ts';
 import { LOW_WATER, LOW_WATER_GAP_MS, SPARE_MARGIN_MS, spareRef } from '../src/pure/spares.ts';
+import { createDeletionStore } from '../src/shell/deletion-store.ts';
 import { PROOF_GAP_MS } from '../src/shell/proof-watch.ts';
+import { createRotationStore } from '../src/shell/rotation-store.ts';
 import { createSpareUpkeep } from '../src/shell/spare-upkeep.ts';
-import { liveSpareRows } from '../src/shell/spare-store.ts';
-import { ANTHROPIC, HOUR, STRIPE, addBound, addSpare, app, audited, filesOf, notices, openTask, seedKey, spareOf, spareWorld } from './support/spare-pool-world.ts';
+import { createSpareStore, liveSpareRows } from '../src/shell/spare-store.ts';
+import type { Spare } from '../src/shell/spare-store.ts';
+import type { FakeSpareKeyStatus } from './fakes/anthropic-keys-admin.ts';
+import { lendWorld, scanHits } from './support/lend-world.ts';
+import { ANTHROPIC, HOUR, STRIPE, addBound, addSpare, app, audited, filesOf, notices, openTask, plant, seedKey, send, spareOf, spareWorld } from './support/spare-pool-world.ts';
 import type { SpareWorld } from './support/spare-pool-world.ts';
 
 const DAY = 24 * HOUR;
@@ -172,6 +180,39 @@ test('KBOX-73 low water: a Stripe admin key with one spare is asked like an Anth
   tick(s);
   assert.equal(pending(s, keyref), true);
   assert.equal(asks(s), 1);
+});
+
+test('KBOX-73 low water: a box task the owner answered done within 30 days blocks the next ask: the gap counts from the box\'s own ask, whatever became of it', async (t) => {
+  const { s, keyref } = await pool(t);
+  addSpare(s, keyref, 'LW91');
+  tick(s);
+  const opened = s.w.parts.events.after(0).filter((e) => e.kind === 'approval.opened' && e.data['approval_kind'] === ADD_SPARES);
+  assert.equal(opened.length, 1);
+  const answered = await send(s.w, String(opened[0]?.data['approval_id']), { finished: true });
+  assert.equal(answered.status, 200, answered.body);
+  assert.equal(pending(s, keyref), false, 'the task is answered, not pending');
+  s.w.clock.advance(20 * DAY);
+  tick(s);
+  assert.equal(asks(s), 1, '20 days after the ask: the answered task still stands for it');
+  s.w.clock.advance(10 * DAY);
+  tick(s);
+  assert.equal(asks(s), 1, 'exactly 30 days after the ask');
+  s.w.clock.advance(1);
+  tick(s);
+  assert.equal(asks(s), 2, 'one millisecond more than 30 days');
+});
+
+test('KBOX-73 low water: a key being deleted is skipped, and so is a key that is not paste-source (the box issues its values)', async (t) => {
+  const deleting = await pool(t);
+  addSpare(deleting.s, deleting.keyref, 'LW95');
+  createDeletionStore(deleting.s.w.parts.db, deleting.s.w.clock, deleting.s.w.parts.hub).open({ approvalId: 'apr_del', keyref: deleting.keyref, platform: ANTHROPIC, runId: 'run_del', gen: 1, intentName: 'intent-del' });
+  tick(deleting.s);
+  assert.equal(asks(deleting.s), 0, 'key_deleting: the ask would be refused as POST /api/spares refuses it');
+  const issued = await spareWorld(t);
+  const ref = seedKey(issued.w, { name: 'APP', class: 'admin', platform: 'fake' });
+  addSpare(issued, ref, 'LW96');
+  tick(issued);
+  assert.equal(asks(issued), 0, 'no_pool: a key the box makes itself has no pool');
 });
 
 test('KBOX-73 low water: a key whose check throws is reported with the key as subject and the next key is still asked (each key in its own guard)', async (t) => {
@@ -420,6 +461,7 @@ test('KBOX-73 proof: the spare of a key that no longer exists (key_gone) is neve
   await sweep;
   assert.equal(spareOf(s, gone, spare.seq).status, 'dead');
   assert.deepEqual(filesOf(s.w, gone), [spare.seq]);
+  assert.deepEqual(audited(s.w, 'rotation.drive_failed'), [], 'skipped, not failed: no watch_failed row');
 });
 
 test('KBOX-73 proof: a dead spare with no file is not settled (nothing to prove it with, nothing to delete)', async (t) => {
@@ -440,4 +482,177 @@ test('KBOX-73 proof: a live spare is never touched by the watch', async (t) => {
   await s.w.rotation.watch.run();
   assert.deepEqual(s.control.arrived, []);
   assert.equal(spareOf(s, keyref, spare.seq).status, 'held');
+});
+
+// --- KBOX-73 rulings at the spare-upkeep review (2026-12-23) -----------------------------------------------------------------------------
+
+/** A bound spare of `keyref` holding `value` (any text), made dead; the platform key `id` is planted in `status` and the verifier knows the value as it. */
+function deadHolding(s: SpareWorld, keyref: string, id: string, value: string, status: FakeSpareKeyStatus = 'active'): Spare {
+  s.control.keys.set(id, { id, name: `spare ${id}`, hint: 'x', status, expiresAt: null });
+  s.verifier.owner.set(value, id);
+  const spare = s.w.rotation.spares.insert({ keyref, value: Buffer.from(value), pasteId: 'apr_spares', platformKeyId: id });
+  die(s, keyref, spare.seq);
+  return spare;
+}
+
+/** One whole sweep: the first half, the gap passed, the second half. Answers whether the sweep resolved (it rejects when a throw is the sweep's own). */
+async function sweepOnce(s: SpareWorld): Promise<'resolved' | 'rejected'> {
+  const settled = s.w.rotation.watch.run().then(
+    () => 'resolved' as const,
+    () => 'rejected' as const,
+  );
+  await s.w.rotation.watch.idle();
+  s.w.clock.advance(PROOF_GAP_MS);
+  return settled;
+}
+
+const failedWatches = (s: SpareWorld): readonly string[] => audited(s.w, 'rotation.drive_failed').map((e) => `${e.subject}:${String(e.detail['code'])}`);
+const vaultRoot = (s: SpareWorld): string => join(s.w.stateDir, 'vault');
+
+test('KBOX-73 proof never ends a key in use: a dead spare holding the current value of its own key, or of another key, or a generation file of one, gets no end call', async (t) => {
+  const { s, keyref } = await proofPool(t);
+  const other = seedKey(s.w, { name: 'OTHR', class: 'admin' });
+  s.w.rotation.store.putGen({ keyref: other, gen: 2, status: 'grace', platformKeyId: null, location: {} });
+  const graceValue = app('GRC2', 'g');
+  s.w.parts.vault.put(other, 2, Buffer.from(graceValue));
+  s.verifier.owner.set(graceValue, 'pk_GRC2');
+  s.control.keys.set('pk_GRC2', { id: 'pk_GRC2', name: 'grace', hint: 'x', status: 'active', expiresAt: null });
+  const ownCurrent = deadHolding(s, keyref, 'pk_OWN1', app('CAPP', 'c'));
+  const otherCurrent = deadHolding(s, keyref, 'pk_OTH1', app('COTH', 'c'));
+  const otherGrace = deadHolding(s, keyref, 'pk_GRC2', graceValue);
+  const unique = deadHolding(s, keyref, 'pk_UNI1', app('UNI1'));
+  assert.equal(await sweepOnce(s), 'resolved');
+  assert.deepEqual(s.control.arrived, [{ id: 'pk_UNI1', to: 'inactive' }], 'only the spare no stored key holds is ended');
+  for (const spare of [ownCurrent, otherCurrent, otherGrace]) assert.deepEqual([spareOf(s, keyref, spare.seq).status, filesOf(s.w, keyref).includes(spare.seq)], ['dead', true]);
+  assert.equal(spareOf(s, keyref, unique.seq).status, 'proven', 'the control: the ended spare is proven by its two verdicts as before');
+});
+
+test('KBOX-73 proof never ends a key in use: a value file that cannot be read is no reason to end anything: no end call, and the end is made again once it reads', async (t) => {
+  const { s, keyref } = await proofPool(t);
+  const other = seedKey(s.w, { name: 'OTHR', class: 'admin' });
+  deadHolding(s, keyref, 'pk_UNI2', app('UNI2'));
+  // The other key's generation directory is a file: the vault cannot list it, so no one can say its values differ from the spare's.
+  rmSync(join(vaultRoot(s), other), { recursive: true });
+  writeFileSync(join(vaultRoot(s), other), '');
+  assert.equal(await sweepOnce(s), 'resolved');
+  assert.deepEqual(s.control.arrived, [], 'unreadable: no end call');
+  rmSync(join(vaultRoot(s), other));
+  s.w.parts.vault.put(other, 1, Buffer.from(app('COTH', 'c')));
+  assert.equal(await sweepOnce(s), 'resolved');
+  assert.deepEqual(s.control.arrived, [{ id: 'pk_UNI2', to: 'inactive' }], 'readable: ended');
+});
+
+test('KBOX-73 proof: the end call on a dead spare is audited as the answer comes (spare.state_set, outside false), done and absent alike, and decides nothing', async (t) => {
+  const { s, keyref } = await proofPool(t);
+  const done = deadHolding(s, keyref, 'pk_ANS1', app('ANS1'));
+  const absent = addSpare(s, keyref, 'ANS2');
+  die(s, keyref, absent.seq);
+  assert.equal(await sweepOnce(s), 'resolved');
+  const rows = audited(s.w, 'spare.state_set');
+  assert.deepEqual(
+    rows.map((e) => [e.subject, e.detail]),
+    [
+      [keyref, { seq: done.seq, to: 'inactive', outcome: 'done', outside: false }],
+      [keyref, { seq: absent.seq, to: 'inactive', outcome: 'absent', outside: false }],
+    ],
+  );
+  assert.equal(spareOf(s, keyref, absent.seq).status, 'proven', 'an absent platform key answers revoked: the answer decided nothing, the evidence did');
+});
+
+test('KBOX-73 proof: the spare of a key that no longer exists, whose keyref is added again, stays held and watched: never ended, never proven', async (t) => {
+  const { s } = await proofPool(t);
+  const keyref = `${ANTHROPIC}/shop/GONE`;
+  const spare = s.w.rotation.spares.insert({ keyref, value: Buffer.from(app('KG21')), pasteId: 'apr_spares', platformKeyId: 'pk_KG21' });
+  s.control.keys.set('pk_KG21', { id: 'pk_KG21', name: 'gone', hint: 'x', status: 'archived', expiresAt: null });
+  s.verifier.owner.set(app('KG21'), 'pk_KG21');
+  tick(s);
+  assert.equal(spareOf(s, keyref, spare.seq).deadCode, 'key_gone');
+  seedKey(s.w, { name: 'GONE', class: 'admin' });
+  assert.equal(await sweepOnce(s), 'resolved');
+  assert.deepEqual(s.control.arrived, [], 'never ended');
+  assert.equal(spareOf(s, keyref, spare.seq).status, 'dead', 'never proven, though the evidence says revoked');
+  assert.deepEqual(filesOf(s.w, keyref), [spare.seq]);
+  assert.deepEqual(audited(s.w, 'spare.proven'), []);
+  assert.deepEqual(failedWatches(s), [], 'skipped, not failed');
+});
+
+test('KBOX-73 proof: one key\'s spare directory that cannot be listed stops only that key: the other key\'s spare and a lingering generation are still proven, and the fault is reported against the key', async (t) => {
+  const { s, keyref } = await proofPool(t);
+  const other = seedKey(s.w, { name: 'OTHR', class: 'admin' });
+  const lingering = seedKey(s.w, { name: 'LING', class: 'admin' });
+  s.w.rotation.store.putGen({ keyref: lingering, gen: 2, status: 'grace', platformKeyId: null, location: {} });
+  s.w.parts.vault.put(lingering, 2, Buffer.from(app('LIN2', 'l')));
+  const blocked = addBound(s, keyref, 'PK01');
+  const fine = addBound(s, other, 'PK02');
+  die(s, keyref, blocked.seq);
+  die(s, other, fine.seq);
+  rmSync(join(vaultRoot(s), 'spares', keyref), { recursive: true });
+  mkdirSync(join(vaultRoot(s), 'spares', ANTHROPIC, 'shop'), { recursive: true });
+  writeFileSync(join(vaultRoot(s), 'spares', keyref), '');
+  assert.equal(await sweepOnce(s), 'resolved', 'a throw of one key does not reject the sweep');
+  assert.equal(spareOf(s, other, fine.seq).status, 'proven', 'the other key\'s spare');
+  assert.equal(s.w.rotation.store.gens(lingering).find((g) => g.gen === 2)?.status, 'retired', 'the generation');
+  assert.equal(spareOf(s, keyref, blocked.seq).status, 'dead');
+  assert.deepEqual(failedWatches(s), [`${keyref}:watch_failed`]);
+});
+
+test('KBOX-73 proof: a spare of a key under an open deletion is skipped (the deletion proves its own spares): no end call, no verdict, no proof', async (t) => {
+  const { s, keyref } = await proofPool(t);
+  const spare = addBound(s, keyref, 'DL01', { status: 'archived' });
+  createDeletionStore(s.w.parts.db, s.w.clock, s.w.parts.hub).open({ approvalId: 'apr_del', keyref, platform: ANTHROPIC, runId: 'run_del', gen: 1, intentName: 'intent-del' });
+  assert.equal(spareOf(s, keyref, spare.seq).deadCode, 'key_deleting', 'the open made it dead');
+  assert.equal(await sweepOnce(s), 'resolved');
+  assert.deepEqual(s.control.arrived, []);
+  assert.equal(spareOf(s, keyref, spare.seq).status, 'dead', 'the evidence says revoked, and still the watch leaves it to the deletion');
+  assert.deepEqual(filesOf(s.w, keyref), [spare.seq]);
+  assert.deepEqual(audited(s.w, 'spare.proven'), []);
+});
+
+test('KBOX-73 proof: a row that leaves dead between the two verdicts is neither proven nor deleted again: the second verdict reads the row afresh', async (t) => {
+  const { s, keyref } = await proofPool(t);
+  const spare = addBound(s, keyref, 'RR01');
+  die(s, keyref, spare.seq);
+  const { sweep } = await firstHalf(s);
+  // The deletion's own step proves a spare and deletes its file (`retireBatch`, KBOX-74), here between the watch's two verdicts.
+  assert.equal(s.w.rotation.spares.transition(keyref, spare.seq, { status: 'dead' }, { status: 'proven' }), true);
+  s.w.parts.vault.retire(spareRef(keyref), spare.seq);
+  s.w.clock.advance(PROOF_GAP_MS);
+  await sweep;
+  assert.equal(spareOf(s, keyref, spare.seq).status, 'proven');
+  assert.deepEqual(audited(s.w, 'spare.proven'), [], 'the watch proved nothing: the row had left dead');
+  assert.deepEqual(failedWatches(s), [], 'and asked no evidence of a file that is gone');
+});
+
+test('KBOX-73 sweep key_gone: the relay itself withholds a key_gone spare\'s value, through lendWorld\'s spares option (the scanner reads rows, not keys)', async (t) => {
+  const holder: { db?: DatabaseSync } = {};
+  const w = await lendWorld(t, undefined, {
+    spares: () => {
+      if (holder.db === undefined) throw new Error('the world is not made yet');
+      return liveSpareRows(holder.db);
+    },
+  });
+  holder.db = w.core.db;
+  w.addKey({ keyref: 'poolkey001', value: Buffer.from('CurrentValueOnlyCoreHolds0123456789abcd'), grants: ['laptop'] });
+  const pass = w.enrol('laptop');
+  const spares = createSpareStore(w.core.db, w.clock, w.core.vault);
+  const text = 'SpareGoneKeyValueOnlyCoreHolds0123456789abcdef';
+  const row = spares.insert({ keyref: 'gonekey001', value: Buffer.from(text), pasteId: 'apr_spares' });
+  assert.equal(await scanHits(w, pass, 'poolkey001', text), true, 'held, withheld');
+  const unwanted = (): never => {
+    throw new Error('not part of this sweep');
+  };
+  createSpareUpkeep({
+    store: createRotationStore(w.core.db, w.clock, w.core.hub),
+    spares,
+    vault: w.core.vault,
+    paste: { hasPending: unwanted, lastBoxOpenedAt: unwanted, open: unwanted },
+    refusal: unwanted,
+    clock: w.clock,
+    audit: w.core.audit,
+    events: w.core.events,
+    guard: (_subject, work) => work(),
+  }).markKeyGone();
+  assert.equal(spares.get('gonekey001', row.seq)?.deadCode, 'key_gone');
+  assert.equal(await scanHits(w, pass, 'poolkey001', text), true, 'key_gone, still withheld');
+  assert.equal(await scanHits(w, pass, 'poolkey001', 'SpareNeverStoredValueNobodyHolds0123456789ab'), false, 'control: a value the box does not hold passes');
 });
