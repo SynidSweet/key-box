@@ -2,16 +2,20 @@
 // platform's word, which marks nothing dead; the generation lingers (`grace`, its value kept and watched) until this watch proves it revoked on
 // the key's proven evidence (KBOX-62), twice and at least 60 s apart, the second time with no end call. Each sweep ends every lingering
 // generation again where the box can, asks the evidence, and retires only what was proven both times, re-read in the transaction that retires
-// it. It never imports the orchestrator: it settles generations no run owns.
+// it. It never imports the orchestrator: it settles generations no run owns. KBOX-73 adds the dead spares of existing keys that still have a file: the
+// same two verdicts, the end call being the spare's own (a bound spare is set inactive), and `proven` with its file deleted in place of `retired`.
 import type { Audit } from '../ports/audit.ts';
 import type { Clock, Scheduler } from '../ports/clock.ts';
 import type { Vault } from '../ports/vault.ts';
+import { spareRef } from '../pure/spares.ts';
 import type { DeletionStore } from './deletion-store.ts';
 import { confirmRevoked, end, revokeTargetOf } from './revoke-confirm.ts';
 import type { RevokeTarget } from './revoke-confirm.ts';
 import { kitFor, revokeMasterOf } from './rotation-ports.ts';
 import type { PlatformSource } from './rotation-ports.ts';
 import type { GenRow, RotationStore } from './rotation-store.ts';
+import { endSpares, spareTargetOf } from './spare-ending.ts';
+import type { Spare, SpareStore } from './spare-store.ts';
 
 /** The least time between the two proven verdicts (the deletion's discipline, KBOX-62). */
 export const PROOF_GAP_MS = 60_000;
@@ -19,6 +23,8 @@ export const PROOF_GAP_MS = 60_000;
 export interface ProofWatchDeps extends PlatformSource {
   readonly store: Pick<RotationStore, 'lingering' | 'key' | 'keyInfo' | 'retireProven'>;
   readonly ledgers: Pick<DeletionStore, 'isOpen'>;
+  /** KBOX-73: the dead spares the watch settles. */
+  readonly spares: Pick<SpareStore, 'inStatus' | 'get' | 'transition'>;
   readonly vault: Vault;
   readonly audit: Audit;
   readonly clock: Clock;
@@ -39,8 +45,14 @@ export interface ProofWatch {
 
 type Tried = { readonly ok: true } | { readonly ok: false };
 
+/** What a sweep's first verdicts proved revoked once: the generations and the spares that go on to the second verdict. */
+interface ProvenOnce {
+  readonly gens: readonly GenRow[];
+  readonly spares: readonly Spare[];
+}
+
 export function createProofWatch(deps: ProofWatchDeps): ProofWatch {
-  const { store, vault } = deps;
+  const { store, vault, spares } = deps;
   let stopped = false;
   let current: Promise<void> | undefined;
   /** Settles when the sweep's working part ends (its calls and writes, however they end); the gap between the verdicts is not part of it. */
@@ -80,30 +92,76 @@ export function createProofWatch(deps: ProofWatchDeps): ProofWatch {
     return master === undefined ? undefined : revokeTargetOf(vault, head, info, kit, gen, master);
   };
 
-  /** End calls and first verdicts: the lingering generations proven revoked once. */
-  const firstVerdicts = async (): Promise<readonly GenRow[]> => {
-    const proven: GenRow[] = [];
+  /**
+   * The dead spare as the watch asks about it now, by the same rules as a generation (KBOX-73): undefined when its key is gone (`key_gone`: the
+   * location and hint went with it), being deleted (the deletion proves its own spares), box-made or kit-less, or there is no master.
+   */
+  const spareTargetNow = (spare: Spare): RevokeTarget | undefined => {
+    const head = store.key(spare.keyref);
+    if (head === undefined || deps.ledgers.isOpen(spare.keyref)) return undefined;
+    const kit = kitFor(deps, head);
+    if (kit === undefined || kit.boxKey !== undefined) return undefined;
+    const info = store.keyInfo(spare.keyref);
+    const master = revokeMasterOf(deps, vault, head, info);
+    return master === undefined ? undefined : spareTargetOf(vault, head, info, kit, spare, master);
+  };
+
+  /** The dead spares that still have a file: nothing else can be proven (no value to ask the verifier with) or deleted. */
+  const deadWithFile = (): readonly Spare[] => {
+    const files = new Map<string, readonly number[]>();
+    return spares.inStatus('dead').filter((spare) => {
+      const held = files.get(spare.keyref) ?? vault.generations(spareRef(spare.keyref));
+      files.set(spare.keyref, held);
+      return held.includes(spare.seq);
+    });
+  };
+
+  /** End calls and first verdicts: the lingering generations and the dead spares proven revoked once. */
+  const firstVerdicts = async (): Promise<ProvenOnce> => {
+    const gens: GenRow[] = [];
     for (const gen of store.lingering()) {
       await tried(gen.keyref, async () => {
         const target = targetNow(gen);
         if (target === undefined) return;
         await end(target);
-        if (await confirmRevoked(target, true)) proven.push(gen);
+        if (await confirmRevoked(target, true)) gens.push(gen);
       });
     }
-    return proven;
+    const proven: Spare[] = [];
+    // A throw while the files are listed is the sweep's own (it rejects, for the caller to audit), as the lingering read above is.
+    for (const spare of deadWithFile()) {
+      await tried(spare.keyref, async () => {
+        const target = spareTargetNow(spare);
+        if (target === undefined) return;
+        // A duplicate of the key's own value is the key in use: setting it inactive would end the key. Only the evidence is asked.
+        if (spare.deadCode !== 'duplicate') await endSpares(target.kit, [spare], target.master, () => undefined);
+        if (await confirmRevoked(target, true)) proven.push(spare);
+      });
+    }
+    return { gens, spares: proven };
   };
 
   /** Second verdicts, evidence only (no end call): proven again, re-read and retired in one transaction, then its value deleted. */
-  const secondVerdicts = async (proven: readonly GenRow[]): Promise<void> => {
+  const secondVerdicts = async (proven: ProvenOnce): Promise<void> => {
     const still = new Set(store.lingering().map((g) => `${g.keyref}\n${g.gen}`));
-    for (const gen of proven) {
+    for (const gen of proven.gens) {
       await tried(gen.keyref, async () => {
         const target = still.has(`${gen.keyref}\n${gen.gen}`) ? targetNow(gen) : undefined;
         if (target === undefined || !(await confirmRevoked(target, true))) return;
         if (!store.retireProven(gen.keyref, gen.gen)) return;
         vault.retire(gen.keyref, gen.gen);
         deps.audit.append({ action: 'key.revoked', subject: gen.keyref, at: deps.clock.now() });
+      });
+    }
+    for (const once of proven.spares) {
+      await tried(once.keyref, async () => {
+        const row = spares.get(once.keyref, once.seq);
+        const target = row?.status === 'dead' ? spareTargetNow(row) : undefined;
+        if (target === undefined || !(await confirmRevoked(target, true))) return;
+        // The row is re-read by the compare-and-set itself: a row that is no longer dead (nothing moves one but this watch) is left as it is.
+        if (!spares.transition(once.keyref, once.seq, { status: 'dead' }, { status: 'proven' })) return;
+        vault.retire(spareRef(once.keyref), once.seq);
+        deps.audit.append({ action: 'spare.proven', subject: once.keyref, at: deps.clock.now(), detail: { seq: once.seq } });
       });
     }
   };
@@ -123,9 +181,9 @@ export function createProofWatch(deps: ProofWatchDeps): ProofWatch {
     });
 
   /** The first half: end calls and first verdicts, then the gap armed inside the same working part, so idle() never resolves before it is. */
-  const firstHalf = async (): Promise<{ readonly proven: readonly GenRow[]; readonly waited: Promise<boolean> } | undefined> => {
+  const firstHalf = async (): Promise<{ readonly proven: ProvenOnce; readonly waited: Promise<boolean> } | undefined> => {
     const proven = await firstVerdicts();
-    return proven.length === 0 || stopped ? undefined : { proven, waited: gap() };
+    return (proven.gens.length === 0 && proven.spares.length === 0) || stopped ? undefined : { proven, waited: gap() };
   };
 
   async function sweep(): Promise<void> {

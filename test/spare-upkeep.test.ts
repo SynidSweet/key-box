@@ -266,7 +266,7 @@ test('KBOX-73 sweep key_gone: a live row of a key that no longer exists becomes 
   assert.equal(spares.transition(gone, proven.seq, { status: 'dead' }, { status: 'proven' }), true);
   tick(s);
   const states = [held, settling, claimed, dead, proven].map((r) => [spareOf(s, gone, r.seq).status, spareOf(s, gone, r.seq).deadCode]);
-  assert.deepEqual(states, [['dead', 'key_gone'], ['dead', 'key_gone'], ['dead', 'key_gone'], ['dead', 'expired'], ['proven', null]]);
+  assert.deepEqual(states, [['dead', 'key_gone'], ['dead', 'key_gone'], ['dead', 'key_gone'], ['dead', 'expired'], ['proven', 'expired']]);
   assert.equal(notices(s.w, 'spare_key_gone'), 1, 'three rows, one notice');
   assert.deepEqual(filesOf(s.w, gone), [held.seq, settling.seq, claimed.seq, dead.seq], 'the files of the marked rows stay (the proven row\'s leftover is the sweep\'s other part)');
   const watched = liveSpareRows(s.w.parts.db).filter((r) => r.keyref === gone).map((r) => r.seq);

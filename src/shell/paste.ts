@@ -129,6 +129,11 @@ export interface Paste {
    * when that task is pending or was settled, or there is none; a token's task (a manual "replace now") never counts. A paste has no refusal.
    */
   lastExpiredAt(slot: string): number | undefined;
+  /**
+   * KBOX-73: when the box itself last opened a task in this slot, whatever became of it (pending, settled or expired); undefined when it never did.
+   * A token's task never counts.
+   */
+  lastBoxOpenedAt(slot: string): number | undefined;
   /** The pending tasks of the app's queue. */
   pending(cookie: string | undefined): readonly { readonly paste_id: string; readonly title: string }[];
   /** For `POST /p/<id>`: the paste with its proof, and the verify hint the owner chose (KBOX-40; not covered by the proof). */
@@ -381,6 +386,10 @@ export function createPaste(deps: PasteDeps): Paste {
       sweep();
       const latest = db.prepare("SELECT status, expires_at FROM paste_tasks WHERE slot = ? AND requester = 'box' ORDER BY opened_at DESC, rowid DESC LIMIT 1").get(slot) as { status: string; expires_at: number } | undefined;
       return latest?.status === 'expired' ? latest.expires_at : undefined;
+    },
+
+    lastBoxOpenedAt(slot) {
+      return (db.prepare("SELECT opened_at FROM paste_tasks WHERE slot = ? AND requester = 'box' ORDER BY opened_at DESC, rowid DESC LIMIT 1").get(slot) as { opened_at: number } | undefined)?.opened_at;
     },
 
     pending(cookie) {

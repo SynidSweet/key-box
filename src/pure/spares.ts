@@ -83,3 +83,15 @@ export const settleable = (
   spare.status === 'held' &&
   spare.platformKeyId !== null &&
   (spare.platformState === 'active' || (spare.platformState === 'unknown' && now - spare.changedAt >= SETTLE_RETRY_MS));
+
+/** KBOX-73: below this many spares that will still be usable at the key's next due date, the box asks the owner for more. */
+export const LOW_WATER = 2;
+/** KBOX-73: the box asks at most once per key in this long (measured from its latest own ask). */
+export const LOW_WATER_GAP_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * KBOX-73 (low water): whether the spare will still be usable when its turn comes at `at`: in the pool and waiting (`held`, or `settling`, which the
+ * settle job returns to `held`), and not expiring inside the key's grace plus the margin counted from `at`. The usable test, asked at a later time.
+ */
+export const usableAt = (spare: { readonly status: string; readonly expiresAt: number | null }, at: number, graceMs: number): boolean =>
+  (spare.status === 'held' || spare.status === 'settling') && usable({ status: 'held', expiresAt: spare.expiresAt }, at, graceMs);
