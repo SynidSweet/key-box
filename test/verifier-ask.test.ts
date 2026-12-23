@@ -61,8 +61,9 @@ test('KBOX-12 a paste whose verifier throws synchronously is answered as unreach
   const posted = await w.call(`/p/${id}`, { cookie, json: { value: pasteValue('a'.repeat(32)), proof: w.pasteProof(page.json() as Parameters<typeof w.pasteProof>[0]) } });
   assert.equal(posted.status, 422, posted.body);
   assert.match(posted.body, /verifier_unreachable/);
-  const tasks = w.parts.meta.snapshot().keys.filter((k) => k.keyref.endsWith('/ANTHROPIC_KEY'));
-  assert.deepEqual(tasks.map((k) => k.status), ['awaiting_paste'], 'the key still waits for its paste');
+  const row = w.parts.db.prepare('SELECT status FROM paste_tasks WHERE paste_id = ?').get(id) as { status: string } | undefined;
+  assert.equal(row?.status, 'pending', 'the task stays open');
+  assert.equal(w.parts.meta.snapshot().keys.some((k) => k.keyref.endsWith('/ANTHROPIC_KEY') && k.status === 'works'), false, 'nothing is stored');
 });
 
 const SPREAD = /\?\s*\{\}\s*:\s*\{\s*hint\b/;
