@@ -19,8 +19,6 @@ export interface MetaShareSourceDeps {
   shapeOf(platform: string, keyref: string): KeyShape | undefined;
   /** The generations the rotation store holds for a key. Absent where nothing rotates: only current generations are listed. */
   readonly generations?: (keyref: string) => readonly Pick<GenRow, 'gen' | 'status'>[];
-  /** Whether the box makes this key itself (KBOX-55: its kit has `boxKey`). Absent where no platform registers one: none is. */
-  readonly boxMade?: (platform: string, keyref: string) => boolean;
 }
 
 /** The project a key with no project is listed under. */

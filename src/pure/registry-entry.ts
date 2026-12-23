@@ -16,7 +16,8 @@ export type EntryFailure =
   | 'project_host_without_location'
   | 'master_items_bad'
   | 'verify_hints_bad'
-  | 'spare_probes_bad';
+  | 'spare_probes_bad'
+  | 'box_key_publisher_alone';
 
 /** One source of a shape and one of a class: an entry with an issuer takes each from the issuer, one without states them (KBOX-40). */
 export function checkShapeSource(entry: PlatformEntry): EntryFailure | undefined {
@@ -98,3 +99,7 @@ export const checkSpareProbes = (entry: PlatformEntry): 'spare_probes_bad' | und
   const spares = entry.spares;
   return spares === undefined || spares.bindsWith.every((probe) => spares.holdsInactive.includes(probe)) ? undefined : 'spare_probes_bad';
 };
+
+/** KBOX-23, KBOX-55: a box key publisher uploads the box key's public keys, so an entry declaring one declares the `boxKey` it publishes for. */
+export const checkBoxKeyPublisher = (entry: PlatformEntry): 'box_key_publisher_alone' | undefined =>
+  entry.boxKeyPublisher !== undefined && entry.boxKey === undefined ? 'box_key_publisher_alone' : undefined;

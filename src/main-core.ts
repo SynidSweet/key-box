@@ -272,7 +272,6 @@ export async function startCore(env: NodeJS.ProcessEnv, runtime: CoreRuntime = s
       meta: parts.meta,
       values: parts.share.values,
       shapeOf: (platform, keyref) => shapeOfKey(kitFor(registrySource, { platform, keyref }), kindOfStored(readKeyInfo(parts.db, keyref))),
-      boxMade: (platform, keyref) => kitFor(registrySource, { platform, keyref })?.boxKey !== undefined,
       ...(rotationStore === undefined ? {} : { generations: (keyref: string) => rotationStore.gens(keyref) }),
     }),
     events: parts.events,
