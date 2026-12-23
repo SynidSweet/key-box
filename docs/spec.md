@@ -499,6 +499,28 @@ Test (`test/spare-upkeep.test.ts`, new file; `FakeClock`):
 - a row whose key row was deleted (the earlier release's erase) becomes `dead` `key_gone` with one notice, its file stays, and the relay scanner still withholds its value;
 - with no declared evidence a dead spare is never proven (30 days of sweeps), and with a fixture entry whose evidence is proven it is proven after two verdicts 60 s apart and its file deleted.
 
+**Rulings at the spare-daily review (2026-12-23).** They amend the daily check above where they say so.
+- **An undone binding is final.** Migration 5 of `meta.db` adds `key_spares.bind_undone_at INTEGER` (null: never; additive, `KBOX-56`). `KBOX-72` step 4's `unbind` sets it to the time in the same statement that clears the id. The rebind skips a spare whose `bind_undone_at` is set. Such a spare stays `held`, unbound and live, as every spare is while `bindsWith` is unproven, and a take uses it as a live spare. Without this, each daily rebind found the same unique match and the same two-way pass, and each next settle job switched the same wrong key off again, for about 30 s a day without end. A correct binding whose inactivation shows only after step 3's asks is given up the same way; that is safe, and `probe-rev6` sets the constants from the measured delay.
+- **The daily check's writes compare on what it read.** Each write is a compare-and-set on the row's `status`, `platform_state` and `platform_key_id` as read at the start of the sweep. A row that changed since, by a settle job, a take or a deletion, is left for the next sweep. This replaces "every write a compare-and-set on the status read". Without it, a settle job that made a spare inactive after the listing was read had its `inactive` overwritten with the listing's `active`, and the next settle job's step 0 then killed the spare. Likewise a take that activated a spare and returned it raised a false `spare_switched_on`.
+- **An outside mark lasts until that spare's next `inactive` call,** which consumes it, not until the job that was asked for ends. The audit's `outside: true` is then never lost.
+- **One spare's failure stops only that spare.** Each bound spare and each rebind candidate runs in its own guard. A throw there is audited `pool_check_failed`, and the sweep goes on. A live spare's death is counted before its audit row is written, so its `spare_dead` notice is never lost.
+- **The worker's readings that stand:** one `listAll` per platform per sweep, made with the first eligible key's master; a bound `dead` spare gets only its expiry and state refreshed, with no second death and no notice; listed `active` while recorded `inactive` with P1 off records `active` and sends the notice with no status call; deaths read from the listing send no notice; "live" means unbound, or bound and recorded `active` on an entry without `holdsInactive`; a rebind keeps the row's recorded state; the start-up reconcile also starts the check.
+- **Accepted limit.** One listing per platform is exact while an entry that declares `spares` has one master per platform, as Anthropic does (no `location`, no `masterItems`). The unit that adds such an entry with a second master changes this to one listing per master.
+- **Tests** (`test/spare-daily.test.ts`, and migration 5's in a new `test/migrations-v5.test.ts`):
+  - a spare whose binding step 4 undid is never bound again by the rebind, over several sweeps;
+  - a settle job, and a take that returns the spare, inside the window between the listing and the write, each leave the row as they wrote it;
+  - an outside mark survives the end of a job that did not reach the spare;
+  - one throwing write leaves the key's other spares checked;
+  - a live death whose audit throws still sends its notice;
+  - the rebind racing a claim, and a bind, between the listing and the write;
+  - an unreadable held file fails the rebind's check, and a generation file, not only a spare file, can be the reverse match;
+  - `stop()` during a sweep;
+  - a key being deleted is skipped;
+  - the next daily run after one that threw;
+  - the claimed-spare test exercises its "or is not unbound" half;
+  - the `id_live` test asserts that no failure row was written;
+  - a version-4 file reaches version 5 with `bind_undone_at` null on every row, and reopening it changes nothing.
+
 **`KBOX-74` Spares end with their key.** Source: S-816 (`KBOX-62`); decided here.
 
 **Deletion.** A key's spares that are not `proven` and have a file count as **live values** of a deletion (`KBOX-62`), alongside its `current` and `grace` generations:
@@ -547,7 +569,7 @@ Test (`test/spare-delete.test.ts`, `test/checklist-spares.test.ts`, new files; `
 | `KBOX-51` | Step 3 for origin `spare` is `KBOX-71`'s. `RunOrigin` gains `spare`. The crash rule: `resume` launches a run of origin `spare` at `issuing` with nothing stored, `retake` launches it as it is (never abandoned, never restarted with origin `reconcile`), and `mayGoAgain` answers true for it without a listing (`KBOX-71`, "Crash recovery"). A generation taken from a spare has platform key id null. A spare run that rolls back before any push returns its spare (`KBOX-71`, the `KBOX-17` row). The proof watch also settles dead spares (`KBOX-73`). |
 | `KBOX-52` | `openRequest` follows `rotationSourceOf` (`KBOX-71`). `requestWaits` no longer follows the source: either the approval wait or the paste wait holds the slot (`KBOX-71`). A run failed `pool_exhausted` is a failure like any other: its paste task waits the 24 h. The tick also runs the low-water ask and the sweep (`KBOX-73`). |
 | `KBOX-53` | The closed list gains a 17th kind, `add_spares {kind, keyref}`, which is paste-only (`PASTE_ONLY_KINDS`; not in `PROPOSAL_ROUTE_KINDS`; no wired executor). |
-| `KBOX-56` | Migration 4 of `meta.db` creates `key_spares` (with no `REFERENCES`) and its two indexes (`KBOX-68`). |
+| `KBOX-56` | Migration 4 of `meta.db` creates `key_spares` (with no `REFERENCES`) and its two indexes (`KBOX-68`). Migration 5 adds `key_spares.bind_undone_at` (the spare-daily review). |
 | `KBOX-60` | F3: `add_spares` never has an approval row; F3's per-kind table lists it among the kinds with no approval row. |
 | `KBOX-62` | Spares are live values of a deletion: check, open (which also expires a pending `add_spares` task and kills the live spares in its transaction), first batch (proven in `retireBatch`'s transaction), ender, erase, the abandoned case and the page line (`KBOX-74`). The sentence "a 16th `KBOX-53` kind is a later capability" now reads "a further `KBOX-53` kind is a later capability" (there are 17). |
 
