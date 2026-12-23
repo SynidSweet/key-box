@@ -78,7 +78,18 @@ export interface MetaSnapshot {
  * the key's generations that are not current, whose run has ended and that are not proven ended (KBOX-51 step 10); both computed, never stored.
  */
 export interface ControlSnapshot extends Omit<MetaSnapshot, 'keys'> {
-  readonly keys: readonly (Omit<MetaKey, 'status'> & { readonly status: KeyStatus | 'deleting'; readonly old_unproven: number })[];
+  readonly keys: readonly (Omit<MetaKey, 'status'> & {
+    readonly status: KeyStatus | 'deleting';
+    readonly old_unproven: number;
+    readonly live_generations: readonly LiveGeneration[];
+  })[];
+}
+
+/** KBOX-30: one generation of a key that is `current`, `grace` or `pending`, with the id its platform gave it (null when none is stored). Ids only, never a value. */
+export interface LiveGeneration {
+  readonly gen: number;
+  readonly status: 'current' | 'grace' | 'pending';
+  readonly platform_key_id: string | null;
 }
 
 export interface NewMachine {

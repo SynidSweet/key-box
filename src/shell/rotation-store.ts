@@ -11,7 +11,7 @@ import { insertEvent } from './events.ts';
 import { inTransaction } from './db.ts';
 import { isDeleting } from './deletion-store.ts';
 import { returnSpareIn, takeSpareIn } from './spare-store.ts';
-import type { MetaKey } from '../ports/meta.ts';
+import type { LiveGeneration, MetaKey } from '../ports/meta.ts';
 import type { Step } from '../pure/rotation-machine.ts';
 
 export type RunState = Step | 'rolling_back' | 'done' | 'failed' | 'abandoned';
@@ -228,6 +228,14 @@ const LINGERING = `g.status = 'grace' AND g.gen <> k.gen_current AND NOT EXISTS 
 export function oldUnprovenCounts(db: DatabaseSync): ReadonlyMap<string, number> {
   const rows = db.prepare(`SELECT g.keyref AS keyref, count(*) AS n FROM rotation_gens g JOIN keys k ON k.keyref = g.keyref WHERE ${LINGERING} GROUP BY g.keyref`).all() as unknown as { keyref: string; n: number }[];
   return new Map(rows.map((r) => [r.keyref, r.n]));
+}
+
+/** KBOX-30: each key's current, grace and pending generations in generation order, with the platform's own key id, read straight from meta.db (computed, never stored). */
+export function liveGenerations(db: DatabaseSync): ReadonlyMap<string, readonly LiveGeneration[]> {
+  const rows = db.prepare(`SELECT keyref, gen, status, platform_key_id FROM rotation_gens WHERE status IN ('current','grace','pending') ORDER BY keyref, gen`).all() as unknown as { keyref: string; gen: number; status: LiveGeneration['status']; platform_key_id: string | null }[];
+  const byKey = new Map<string, LiveGeneration[]>();
+  for (const r of rows) byKey.set(r.keyref, [...(byKey.get(r.keyref) ?? []), { gen: r.gen, status: r.status, platform_key_id: r.platform_key_id }]);
+  return byKey;
 }
 
 const locationOf = (region: string | null, project: string | null): KeyLocation => ({ ...(region === null ? {} : { region }), ...(project === null ? {} : { project }) });
