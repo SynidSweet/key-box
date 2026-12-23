@@ -404,6 +404,7 @@ test('KBOX-9 the decision is in the challenge: an approve proof cannot deny, a d
   const stillPending = (): boolean => w.parts.meta.snapshot().approvals.some((p) => p.approval_id === id);
   assert.equal((await w.call(`/app/deny/${id}`, { json: { proof: w.proofFor(first) } })).status, 403, 'an approval proof sent to deny');
   assert.equal(stillPending(), true);
+  w.clock.advance(60_000);
   assert.equal((await w.call(`/app/approve/${id}`, { json: { proof: w.proofFor(await fresh(), w.owner, undefined, 'deny') } })).status, 403, 'a denial proof sent to approve');
   assert.equal(stillPending(), true);
   assert.deepEqual(refusedCodes(w), ['challenge', 'challenge']);
@@ -435,6 +436,7 @@ test('KBOX-9 the signature counter is kept between proofs: a lower or equal coun
   };
   assert.equal(await open(7), 200);
   assert.equal(await open(6), 403, 'below the stored 7');
+  w.clock.advance(60_000);
   assert.equal(await open(7), 403, 'equal to the stored 7');
   assert.equal(await open(8), 200, 'above it');
   assert.deepEqual(refusedCodes(w), ['counter', 'counter']);
