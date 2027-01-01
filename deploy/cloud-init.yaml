@@ -183,6 +183,9 @@ runcmd:
     step firewall
     nft -c -f "$K/etc/keybox/nftables.nft"
     systemctl enable --now kb-firewall.service kb-install.path kb-install.service
+    # `enable --now` answers 0 even when a unit's start fails (systemd 255, measured in the rehearsal): `start` tells, and the table itself is asked for.
+    systemctl start kb-firewall.service kb-install.path kb-install.service
+    nft list table inet keybox > /dev/null
   # Time daemon and Tailscale (N-L4). chrony is masked BEFORE its package is installed and unmasked only AFTER the NTS-only file is in
   # place, so it never runs Ubuntu's plain-NTP file; policy-rc.d is the fallback hold (it keeps tailscaled from starting too). Both
   # are UNVERIFIED on 24.04 (U24). The trap removes policy-rc.d on a stop and leaves the chrony mask alone.
