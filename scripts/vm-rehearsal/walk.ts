@@ -90,12 +90,14 @@ async function approve(phone: Phone, heading: string, name: string): Promise<voi
 
 async function walk(phone: Phone): Promise<void> {
   const first = readFileSync(join(dir, 'hash'), 'utf8').trim();
-  await until('the Tailscale code on the screen', 90, () => (/login\.tailscale\.com/.test(screen()) ? true : undefined));
-  picture('screen-tailscale-code');
-  seen('the Tailscale code on the screen');
-
-  guest(`sh /opt/kbh/standin-on.sh ${domain}`);
-  await until('"Key box ready."', 10, isReady);
+  // Started again on a machine where the stand-in already runs, the walk goes on from "ready".
+  if (guest('systemctl is-active kbh-tailscaled.service || true').trim() !== 'active') {
+    await until('the Tailscale code on the screen', 90, () => (/login\.tailscale\.com/.test(screen()) ? true : undefined));
+    picture('screen-tailscale-code');
+    seen('the Tailscale code on the screen');
+    guest(`sh /opt/kbh/standin-on.sh ${domain}`);
+  }
+  await until('"Key box ready."', 20, isReady);
   seen('name, certificate and "Key box ready."');
   const words = await until('the twelve words', 5, () => /code: ((?:[a-z]+ ){11}[a-z]+)/.exec(screen().replaceAll('\n', ' ').replace(/ +/g, ' '))?.[1]);
   picture('screen-setup-words');
