@@ -5,10 +5,10 @@ import time
 
 PORT = "/dev/virtio-ports/kbh"
 
-with open(PORT, "rb", buffering=0) as requests, open(PORT, "wb", buffering=0) as replies:
+with open(PORT, "r+b", buffering=0) as port:  # one open for both ways: a second one is refused (EBUSY)
     held = b""
     while True:
-        chunk = requests.read(65536)
+        chunk = port.read(65536)
         if not chunk:
             time.sleep(0.2)  # a read gives nothing while no driver is connected: wait for the next one
             continue
@@ -18,4 +18,6 @@ with open(PORT, "rb", buffering=0) as requests, open(PORT, "wb", buffering=0) as
             request = json.loads(line)
             done = subprocess.run(["/bin/sh", "-c", request["cmd"]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             reply = json.dumps({"id": request["id"], "rc": done.returncode, "out": done.stdout.decode("utf-8", "replace")}) + "\n"
-            replies.write(reply.encode())
+            answer = reply.encode()
+            while answer:
+                answer = answer[port.write(answer):]

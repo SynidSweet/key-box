@@ -2,22 +2,22 @@
 
 The key box is your Raspberry Pi 3 B+ at home, on the UPS, reached only over your Tailscale network. Nothing here is typed into a command line: each step is a tap, a click, a paste, or reading a screen. The box is opened only from the Pi's own screen, by scanning the square code it shows; this page links to no box address, and you never open one from a message, an email or an agent's note.
 
-Before you start, one rule for the accounts you use here. The Tailscale login and the email behind it are used on your phone and laptop only. One factor that does not sync to any machine the agents use: an **authenticator app synced only to the owner's Google account, which is never signed in on the workstation, devbox or Helsinki**. No passkey sign-in and no SMS on these accounts.
+Before you start, one rule for the accounts you use here. The Tailscale login and the email behind it are used only where no agents work: on your phone (steps 1 and 2 work there too), or on a computer that is yours alone. One factor that does not sync to any machine the agents use: an **authenticator app synced only to the owner's Google account, which is never signed in on the workstation, devbox or Helsinki**. No passkey sign-in and no SMS on these accounts.
 
 The eight steps, in this order. Agents prepare the pages and files named below; you do the taps.
 
-1. **Laptop, Tailscale admin console.** Open Settings, then Keys, then OAuth clients, then Trust credentials, and delete any entry you did not make. Then look at Users, Device management and DNS. You should see only yourself as a user, and HTTPS and MagicDNS on. If an agent's page says you use a custom policy or Tailnet Lock, follow that page's extra step.
-2. **Laptop, Access controls.** Select all, paste the policy file an agent prepared, and Save. The save succeeds.
-3. **Laptop, Raspberry Pi Imager.** Device "Raspberry Pi 3", OS "Ubuntu Server 24.04 LTS (64-bit)", your card, **no customisation**, Write. The write finishes and Imager ejects the card.
-4. **Laptop, Finder.** Put the card back in. Download `user-data` from the key-box v2 release page, drag it onto the card's `system-boot`, answer Replace, and eject.
+1. **Phone, Tailscale admin console.** Open Settings, then Keys, then OAuth clients, then Trust credentials, and delete any entry you did not make. Then look at Users, Device management and DNS. You should see only yourself as a user, and HTTPS and MagicDNS on. If an agent's page says you use a custom policy or Tailnet Lock, follow that page's extra step.
+2. **Phone, Access controls.** Select all, paste the policy file an agent prepared, and Save. The save succeeds.
+3. **Any computer with a card reader, Raspberry Pi Imager.** Device "Raspberry Pi 3", OS "Ubuntu Server 24.04 LTS (64-bit)", your card, **no customisation**, Write. The write finishes and Imager ejects the card.
+4. **The same computer, its file window.** Put the card back in. Download `user-data` from the key-box v3 release page, copy it onto the card's `system-boot`, answer Replace, and eject.
 5. **At the Pi.** Put in the card, plug in the network cable and the screen, then power the Pi from the UPS. The screen names each stage. Setup can take about 30 minutes, mostly updates, and ends at "scan this code with your phone to add the key box to Tailscale". If the screen ever says "setup was cut off" or "stopped at", write the card again (steps 3 to 5).
 6. **Phone.** Scan the square code and tap Connect in Tailscale. If the Machines page asks for approval, tap Approve. The screen moves on to "checking its name" and then "Key box ready".
 7. **At the Pi, then phone.** When the screen shows "ready", it also shows 12 words and a second square code. Scan it; on the page that opens, type the 12 words, make the passkey, allow notifications and type a short phrase. If a square code does not draw, type the address shown under it. If the box restarted before this step, the newest words on the screen are the ones that work. The page says the box is set up.
-8. **Phone, desk.** Answer the "key box is set up" card, then unplug the screen.
+8. **Phone, with an agent at the desk.** The agent runs `kbox connect`, which prints a label. In the Key box app tap Open, type that label and tap "Let this machine enrol for ten minutes". Then the agent sends two updates and you approve each: a real one, which installs, and one made to fail, which the box rolls back by itself. Pull the Pi's power and plug it in again: it comes back by itself. Then unplug the screen. **No key goes in before all of this has worked.**
 
 Ubuntu's default package mirrors are plain `http`, which the box's firewall blocks. The bootstrap points apt at an `https` mirror, `https://ports.ubuntu.com/ubuntu-ports`; there is no `http` exemption. These limits do not stop an approved update that is malicious.
 
-Agents then enrol each machine with the box one at a time, and you approve each enrolment on your phone.
+Agents then enrol each machine that will use keys, one at a time (`keybox-enrol`), and you approve each enrolment on your phone.
 
 ## For each Google Cloud project the box makes API keys in (KBOX-59)
 
@@ -54,7 +54,7 @@ After that the box uploads each new key itself, one day before it switches.
 
 The thief holds the card, which is not encrypted: it has the vault and the key that encrypts it, the box's signing key, Tailscale's node key and the box's own list of keys. Keys come first, because they work from anywhere at once and are slowest to end. You open no box page during this; agents stop calling the box at step 1. You need no key id: each line of the agents' list names the platform, the project, the key's name and its class. **When unsure, delete it**: every replacement comes through the new box.
 
-1. **Desk:** open the key box card "Report the box stolen" and confirm. It is one choice and no free text. The agents' list appears on the card within minutes.
+1. **Desk:** tell an agent "Report the box stolen". It stops everything that calls the box and gives you the list of the keys it held, from the copy that `kbox status` keeps on the workstation (names only).
 2. **Each platform on the list, top line first** (Google and master keys first, then admin keys, then project keys), on the platform's own site: delete every admin, master or account-level credential, and every key of the listed projects. Spare keys are keys: on Anthropic archive every key the box held, inactive ones included; on Stripe expire every restricted key you made as a spare.
 3. **Tailscale admin console (phone or laptop):** Machines, then `keybox`, then **Remove**. The thief's copy of the node key stops working.
 4. **Phone:** in Google Password Manager, delete the passkey for the key box, and remove the key box app from the home screen.
@@ -71,7 +71,7 @@ Where to look on each platform, from that platform's public documentation, read 
 | Vercel | Every project-scoped token of the listed projects; any account-level token the agents name | Account Settings, Tokens (`vercel.com/account/tokens`): delete the token there |
 | ElevenLabs | Every service-account API key of the listed service accounts | Workspace settings (profile icon, top right), Service Accounts tab: delete the key |
 
-The agents mark the box retired in mission control at once, so nothing calls it. When you want a new box, they prepare the steps above again; the policy needs no change unless the phone changed.
+The agents remove the box's passes from every machine at once, so nothing calls it. When you want a new box, they prepare the steps above again; the policy needs no change unless the phone changed.
 
 ## If the card dies
 
@@ -82,4 +82,4 @@ You:
 3. Do steps 3 to 8 above with a new card.
 4. Cut the old card in two before you throw it away. It still holds the vault, unencrypted.
 
-The agents prepare the same list as for a theft, marked "not urgent": the old keys are orphans the dead box can no longer rotate or delete, so each is replaced through the new box and the old one deleted at its service by the same rule as in the table above. Mission control's link to the old box is ended and made again for the new one (the re-link), and it pins the new box's key.
+The agents prepare the same list as for a theft, marked "not urgent": the old keys are orphans the dead box can no longer rotate or delete, so each is replaced through the new box and the old one deleted at its service by the same rule as in the table above. The control program's link to the old box (`kbox`, which took over from mission control) is ended and made again for the new one (the re-link).
