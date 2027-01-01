@@ -5,6 +5,9 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
+# A crash is tried again (a signal or the time limit, never an exit code: that is the program's own decision). Nobody can log in to do it.
+Restart=on-abnormal
+RestartSec=5
 User=root
 # Runs from the RUNNING release, never from staging or a new releases/<H>.
 ExecStart=/opt/keybox/current/bin/node /opt/keybox/current/src/cli/kb-install.ts

@@ -7,6 +7,9 @@ Wants=keyrelay.service
 
 [Service]
 Type=oneshot
+# A crash is tried again (a signal or the time limit, never an exit code: that is the program's own decision). Nobody can log in to do it.
+Restart=on-abnormal
+RestartSec=5
 RemainAfterExit=yes
 TimeoutStartSec=infinity
 User=root
