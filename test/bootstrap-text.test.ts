@@ -206,10 +206,10 @@ test('KBOX-48 the checklist states the two recovery cases in the words of KBOX-2
 
 // --- kb-install's units (KBOX-6) ---------------------------------------------------------------------------------------
 
-test('KBOX-6 kb-install.service is a root oneshot, sandboxed, with no network, run from current, 120 s timeout and no start limit', () => {
+test('KBOX-6 kb-install.service is a root oneshot, sandboxed, with no network, run from current, 300 s timeout and no start limit', () => {
   const unit = read('deploy/kb-install.service');
   assert.deepEqual(
-    missingDirectives(unit, { Type: 'oneshot', User: 'root', NoNewPrivileges: 'yes', ProtectSystem: 'strict', PrivateNetwork: 'yes', TimeoutStartSec: '120s', ReadWritePaths: '/opt/keybox /var/lib/keybox/staging /etc/keybox /var/lib/keybox-install' }),
+    missingDirectives(unit, { Type: 'oneshot', User: 'root', NoNewPrivileges: 'yes', ProtectSystem: 'strict', PrivateNetwork: 'yes', TimeoutStartSec: '300s', ReadWritePaths: '/opt/keybox /var/lib/keybox/staging /etc/keybox /var/lib/keybox-install' }),
     [],
   );
   assert.deepEqual(directives(unit, 'Unit').get('StartLimitIntervalSec'), ['0']);
