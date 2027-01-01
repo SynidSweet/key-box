@@ -308,6 +308,7 @@ test('a check that hangs, either spawn, is cut at the installer bound and is ove
 test('a check that fails at once is still over: the update would roll back, so the window records the bound', async (t) => {
   const w = await world(t);
   await runBench(w.deps({ units: { selfCheck: () => Promise.resolve(false), joinCheck: () => Promise.resolve(true) } }));
+  // 15 s as of the spec's revision 11 (KBOX-67): the budget stays half of the installer's limit, which is 30 s there.
   assert.deepEqual(w.bench()['over'], [{ item: 'update.self_check', measured: SELF_CHECK_WITHIN_MS, budget: 15_000, unit: 'ms' }]);
 });
 

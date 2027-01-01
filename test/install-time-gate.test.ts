@@ -115,6 +115,7 @@ test('KBOX-6 CLI: KB_TIME_OK_FILE naming a missing file refuses a trust request 
 test('KBOX-6 deploy: kb-install.service sets KB_TIME_OK_FILE to the constant of src/pure/time-gate.ts and keeps TimeoutStartSec=300s', () => {
   const unit = readFileSync(DEPLOY, 'utf8');
   assert.ok(unit.split('\n').includes(`Environment=KB_TIME_OK_FILE=${TIME_OK_FILE}`));
+  // 300 s as of the spec's revision 11 (KBOX-6): the installer's own limit is 290 s, and the unit must outlast it.
   assert.ok(unit.split('\n').includes('TimeoutStartSec=300s'));
 });
 
