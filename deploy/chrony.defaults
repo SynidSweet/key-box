@@ -1,0 +1,4 @@
+# /etc/default/chrony (KBOX-65), in place of the package's own file, so it keeps that file's settings (-F 1, the system call filter).
+# -4: a home network often names IPv6 addresses and has no way out over IPv6; the NTS handshake then waits on them (measured 2027-01-01).
+DAEMON_OPTS="-F 1 -4"
+SYNC_IN_CONTAINER="no"

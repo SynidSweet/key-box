@@ -207,6 +207,7 @@ runcmd:
     rm -f "$K/usr/sbin/policy-rc.d"
     cp "$K/opt/keybox/current/deploy/chrony.conf" "$K/etc/chrony/chrony.conf"
     cp "$K/opt/keybox/current/deploy/tailscaled.defaults" "$K/etc/default/tailscaled"
+    cp "$K/opt/keybox/current/deploy/chrony.defaults" "$K/etc/default/chrony"
     systemctl unmask chrony.service
     systemctl restart chrony tailscaled
   - |
