@@ -80,12 +80,15 @@ export interface NewPhone {
   readonly held: () => unknown;
   /** The owner turns the next passkey prompt away. */
   cancelPrompt(): void;
+  /** Runs while the next passkey prompt is open. */
+  duringPrompt(run: () => void): void;
 }
 
 /** A phone that holds no approver yet: it makes passkeys and keeps the record a page puts into its storage. */
 export function defineNewPhone(t: TestContext): NewPhone {
   let made = 0;
   let cancelled = false;
+  let during: () => void = () => undefined;
   const held = new Map<string, unknown>();
   /** An IndexedDB request that succeeds with `result` in the next microtask. */
   const done = (result: unknown): object => {
@@ -111,6 +114,8 @@ export function defineNewPhone(t: TestContext): NewPhone {
     return Promise.resolve({ response: { getAuthenticatorData: () => data.buffer } });
   };
   const get = (): Promise<unknown> => {
+    during();
+    during = () => undefined;
     if (!cancelled) return Promise.resolve({ response: { authenticatorData: bytes(37), clientDataJSON: bytes(8), signature: bytes(8) } });
     cancelled = false;
     return Promise.reject(new Error('The prompt was turned away.'));
@@ -121,6 +126,9 @@ export function defineNewPhone(t: TestContext): NewPhone {
     held: () => held.get('me'),
     cancelPrompt: () => {
       cancelled = true;
+    },
+    duringPrompt: (run) => {
+      during = run;
     },
   };
 }

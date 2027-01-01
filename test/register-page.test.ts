@@ -130,6 +130,64 @@ test('KBOX-49 one press too many after the phone is set up costs nothing: the bo
   assert.equal(page.held(), passkey(1));
 });
 
+test('KBOX-53 a phone that joins only waits: keys it approves with stay its own, and a new phone offers the waiting ones', async (t) => {
+  const waiting: Reply = { status: 201, json: { status: 'pending', fingerprint: 'six words to compare with here' } };
+  const fresh = defineNewPhone(t);
+  const joining = await openPage(t, '/recover', () => waiting, fresh);
+  assert.match(await joining.press('/recover/register'), /six words to compare/);
+  const { storedApprover } = (await import('../src/web/webauthn-client.js')) as { storedApprover: () => Promise<{ credentialId: string } | undefined> };
+  assert.equal((await storedApprover())?.credentialId, passkey(1));
+
+  const phone = defineNewPhone(t);
+  assert.equal(await (await openPage(t, '/setup', () => ACCEPTED, phone)).press(), DONE);
+  const again = await openPage(t, '/recover', () => waiting, phone);
+  assert.match(await again.press('/recover/register'), /six words to compare/);
+  assert.equal(again.held(), passkey(1));
+  assert.equal((await storedApprover())?.credentialId, passkey(1));
+});
+
+test('KBOX-20 KBOX-53 the other button, pressed while a registration runs, makes nothing and takes nothing from it', async (t) => {
+  const page = await openPage(t, '/recover', (target) => (target === '/recover' ? ACCEPTED : refusal(403, 'not those words')));
+  const running = page.press();
+  await page.press('/recover/register');
+  assert.equal(await running, DONE);
+  assert.equal(page.made(), 1);
+  assert.equal(page.held(), passkey(1));
+});
+
+test('KBOX-49 when the passkey of a lost try is gone, the phone says so and starts anew at the next press, after the box can no longer have taken it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  const phone = defineNewPhone(t);
+  let answers = false;
+  const page = await openPage(t, '/setup', () => (answers ? ACCEPTED : 'lost'), phone);
+  await page.press();
+  answers = true;
+  phone.cancelPrompt();
+  assert.equal(await page.press(), 'The prompt was turned away.', 'while the box may still take it, nothing but the prompt\'s own words');
+  t.mock.timers.tick(160_000);
+  phone.cancelPrompt();
+  assert.match(await page.press(), /passkey of the earlier try was not used/);
+  assert.equal(page.made(), 1);
+  phone.cancelPrompt();
+  // The second time the prompt fails the phone goes on and makes new keys.
+  assert.equal(await page.press(), DONE);
+  assert.equal(page.made(), 2);
+});
+
+test('KBOX-49 a prompt left open for long proves nothing: the box refuses an old nonce too, so its refusal then drops no keys', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  const phone = defineNewPhone(t);
+  let fresh = false;
+  const page = await openPage(t, '/setup', (target) => (target === '/app/view' ? (fresh ? { status: 200, json: {} } : refusal(403, 'proof refused')) : 'lost'), phone);
+  await page.press();
+  t.mock.timers.tick(160_000);
+  phone.duringPrompt(() => t.mock.timers.tick(11 * 60_000));
+  assert.match(await page.press(), /took too long/);
+  fresh = true;
+  assert.equal(await page.press(), DONE);
+  assert.equal(page.made(), 1);
+});
+
 test('KBOX-49 a phone whose clock is set back after a lost answer waits no longer than the box can take', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
   let answers = false;

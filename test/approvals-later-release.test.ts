@@ -55,3 +55,33 @@ test('KBOX-7 the list says nothing of unreadable requests when there are none', 
   const reply = await w.call('/app/queue', { cookie: await w.view() });
   assert.deepEqual(Object.keys(reply.json() as object).sort(), ['approvals', 'phrase']);
 });
+
+test('KBOX-53 a machine that asks how its enrolment stands is answered beside an enrolment of a later release', async (t) => {
+  const { w, db, old } = await afterRollback(t, (action) => ({ kind: 'enrol', action: { ...action, until: 5 } }));
+  for (const at of ['pending', 'expired']) {
+    db.prepare('UPDATE approvals SET status = ? WHERE approval_id = ?').run(at, old);
+    const known = await w.call(`/api/enrol/${'2'.repeat(64)}`);
+    assert.equal(known.status, 200, known.body);
+    assert.deepEqual(known.json(), { status: 'pending' });
+    assert.equal((await w.call(`/api/enrol/${'3'.repeat(64)}`)).status, 404);
+  }
+});
+
+test('KBOX-7 a new request in the slot of an unreadable one takes the place: the other runs out at once', async (t) => {
+  const { w, db, old } = await afterRollback(t, (action) => ({ kind: 'enrol', action }));
+  db.prepare("UPDATE approvals SET requester = 'robot:7' WHERE approval_id = ?").run(old);
+  const again = w.propose({ kind: 'enrol', label: 'laptop', token_sha256: '4'.repeat(64), address: '198.51.100.1' }, 'box');
+  assert.ok(again);
+  assert.notEqual(again.approval_id, old);
+  assert.equal((db.prepare('SELECT status FROM approvals WHERE approval_id = ?').get(old) as { status: string }).status, 'expired');
+  assert.equal((await w.queue()).length, 2);
+});
+
+test('KBOX-60 an approved request of a later release without a result is recorded as interrupted at start, also of a kind that resumes itself', async (t) => {
+  const { w, db, old } = await afterRollback(t, () => ({ kind: 'install_update', action: { kind: 'install_update', until: 5 } }));
+  db.prepare("UPDATE approvals SET status = 'approved', decided_at = 1 WHERE approval_id = ?").run(old);
+  assert.deepEqual(w.core.approvals.waiting('install_update'), []);
+  w.core.approvals.interruptStranded(['install_update']);
+  const row = db.prepare('SELECT result, result_code FROM approvals WHERE approval_id = ?').get(old) as { result: string; result_code: string };
+  assert.deepEqual([row.result, row.result_code], ['failed', 'interrupted']);
+});
