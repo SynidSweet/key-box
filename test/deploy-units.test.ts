@@ -21,6 +21,7 @@ test('KBOX-45 the tmpfiles file makes the three runtime directories 2750 with th
     ['/etc/keybox', '0755', 'root', 'root'],
     ['/var/lib/keybox-install', '0755', 'root', 'root'],
     ['/var/lib/keybox', '0700', 'keybox', 'keybox'],
+    ['/var/lib/keybox/staging', '0750', 'keybox', 'keybox'],
   ];
   assert.deepEqual([...byPath.keys()].sort(), expected.map(([p]) => p).sort(), 'no directory beyond the spec');
   for (const [path, mode, user, group] of expected) assert.deepEqual(byPath.get(path), { type: 'd', path, mode, user, group }, path);
