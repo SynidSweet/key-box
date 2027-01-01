@@ -189,6 +189,13 @@ test('KBOX-49 a prompt left open for long proves nothing: the box refuses an old
   assert.equal(page.made(), 1);
 });
 
+test('KBOX-49 KBOX-20 KBOX-53 words the box does not accept are answered in words that say what to do', async (t) => {
+  const refused = (code: string): Reply => ({ status: 403, json: { error: { message: 'This token may not do that.', detail: { code } } } });
+  assert.match(await (await openPage(t, '/setup', () => refused('root_refused'))).press(), /did not accept these twelve words. Compare them with its screen/);
+  assert.match(await (await openPage(t, '/recover', () => refused('root_refused'))).press(), /did not accept these twelve words. Compare them with its screen/);
+  assert.match(await (await openPage(t, '/recover', () => refused('code_refused'))).press('/recover/register'), /did not accept these words. Compare them with the other phone/);
+});
+
 test('KBOX-49 a phone whose clock is set back after a lost answer waits no longer than the box can take', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
   let answers = false;

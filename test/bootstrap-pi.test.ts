@@ -242,7 +242,7 @@ esac`,
   passwd: `echo "passwd $*" >> "$EVENTS"`,
   rfkill: `echo "rfkill $*" >> "$EVENTS"`,
   setterm: `echo "setterm $*" >> "$EVENTS"`,
-  setfont: `echo "setfont $*" >> "$EVENTS"`,
+  setfont: `echo "setfont $*" >> "$EVENTS"; exit "\${FAKE_SETFONT:-0}"`,
   setupcon: `echo "setupcon $*" >> "$EVENTS"`,
   sysctl: `echo "sysctl $*" >> "$EVENTS"`,
   id: `[ "$1" = ubuntu ] && [ -n "\${FAKE_UBUNTU:-}" ]`,
@@ -338,6 +338,14 @@ test('KBOX-66 the screen gets a font that has the half blocks both square codes 
   const set = b.events.indexOf(`setfont -C ${b.root}/dev/tty1 /usr/share/consolefonts/${font}`);
   const kept = b.events.indexOf('setupcon --save-only --force');
   assert.ok(set >= 0 && kept >= 0 && Math.max(set, kept) < b.events.indexOf('timedatectl show -p NTPSynchronized --value'), b.events.join(' | '));
+});
+
+test('KBOX-66 a screen that cannot take the font now, or is not plugged in yet, never stops the setup: it says so and goes on, and the font is kept for when there is one', async (t) => {
+  const b = await bootstrap(t, { env: { FAKE_SETFONT: '71' } });
+  assert.equal(b.status, 0, b.stderr);
+  assert.match(b.stdout, /The font of the screen was not set now/);
+  assert.ok(b.events.includes('setupcon --save-only --force'), b.events.join(' | '));
+  assert.equal(b.file('var/lib/kb-bootstrap/stopped'), undefined);
 });
 
 test('KBOX-65 a whole run holds chrony masked through the install and unmasks it only after the NTS-only file is copied over the package\'s', async (t) => {
