@@ -74,3 +74,25 @@ test('grant and propose open an approval; a kind with its own route is refused b
   }
   assert.equal((await w.queue()).length, 2);
 });
+
+test('add-key --label for a master key says in plain words that a master is lent to no machine', async (t) => {
+  const { kbox } = await connected(t);
+  const done = await kbox(...ADD, '--scope', 'master', '--label', 'ws-1');
+  assert.equal(done.status, 1);
+  assert.match(done.stderr, /label_on_master.*never lent.*leave out --label/);
+});
+
+test('add-key --admin for a master key says in plain words to leave out --admin', async (t) => {
+  const { kbox } = await connected(t);
+  const done = await kbox(...ADD, '--scope', 'master', '--admin');
+  assert.equal(done.status, 1);
+  assert.match(done.stderr, /mark_on_master.*never lent.*leave out --admin/);
+});
+
+test('add-key on a paste platform names the app and prints no address, and asks for no grant: the paste grants the machine', async (t) => {
+  const { kbox } = await connected(t);
+  const done = await kbox('add-key', '--platform', PASTE_PLATFORM, '--name', 'ANTHROPIC_KEY', '--project', 'shop', '--admin', '--label', 'ws-1');
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /Open the Key box app on your phone: it waits there to be pasted/);
+  assert.doesNotMatch(done.stdout, /https:|paste\.html|kbox grant/);
+});

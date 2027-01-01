@@ -1,10 +1,12 @@
 // The app shell (KBOX-8, KBOX-9, KBOX-11): a view session opens the queue; each approval, each denial and each signed
-// operation asks for the passkey and the device key again over its own challenge. Box words are shown as text only.
+// operation asks for the passkey and the device key again over its own challenge. Box words are shown as text only. A key that waits to be
+// pasted is listed too, and leads to the paste page, whose own proof is its approval (KBOX-12).
 import { approvalChallenge, browser, byId, call, denialChallenge, fromB64u, nonce, notifier, operationChallenge, post, prove, viewChallenge } from './webauthn-client.js';
 
 /**
  * @typedef {{ label: string, words: string, at: number }} Fingerprint
  * @typedef {{ approval_id: string, kind: string, title: string, lines: string[], fingerprint?: Fingerprint, digest_b64: string, nonce_b64: string }} Item
+ * @typedef {{ paste_id: string, title: string }} PasteTask
  */
 
 /** @param {unknown} v @returns {v is Fingerprint} */
@@ -20,6 +22,13 @@ function isItem(v) {
   const o = /** @type {Record<string, unknown>} */ (v);
   const fingerprintOk = o['fingerprint'] === undefined || isFingerprint(o['fingerprint']);
   return fingerprintOk && ['approval_id', 'kind', 'title', 'digest_b64', 'nonce_b64'].every((k) => typeof o[k] === 'string') && Array.isArray(o['lines']) && o['lines'].every((l) => typeof l === 'string');
+}
+
+/** @param {unknown} v @returns {v is PasteTask} */
+function isPasteTask(v) {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = /** @type {Record<string, unknown>} */ (v);
+  return typeof o['paste_id'] === 'string' && typeof o['title'] === 'string';
 }
 
 /**
@@ -45,14 +54,31 @@ async function decide(item, decision) {
   }
 }
 
-/** @param {Item} item */
-function card(item) {
+/** A card of the list, holding its heading. @param {string} heading */
+function titled(heading) {
   const doc = browser().document;
   const box = doc.createElement('div');
   box.className = 'card';
   const title = doc.createElement('h2');
-  setBreakableText(title, item.title);
+  setBreakableText(title, heading);
   box.append(title);
+  return box;
+}
+
+/** @param {PasteTask} task */
+function pasteCard(task) {
+  const box = titled(task.title);
+  const paste = browser().document.createElement('button');
+  paste.textContent = 'Paste it';
+  paste.addEventListener('click', () => browser().location.assign(`/paste.html#${task.paste_id}`));
+  box.append(paste);
+  return box;
+}
+
+/** @param {Item} item */
+function card(item) {
+  const doc = browser().document;
+  const box = titled(item.title);
   item.lines.forEach((line, i) => {
     if (item.fingerprint?.at === i) {
       // The words to compare with the other phone: the label on one line, the words below in a larger block.
@@ -82,17 +108,21 @@ function card(item) {
 
 /** Shows what waits. `outcome` is what the owner just did; it stays on the page beside what is left. @param {string} [outcome] */
 async function openQueue(outcome) {
-  const answer = /** @type {{ phrase?: unknown, approvals?: unknown }} */ (await call('/app/queue'));
+  const [queue, waiting] = await Promise.all([call('/app/queue'), call('/app/pastes')]);
+  const answer = /** @type {{ phrase?: unknown, approvals?: unknown }} */ (queue);
   const items = Array.isArray(answer.approvals) ? answer.approvals.filter(isItem) : [];
+  const { pastes } = /** @type {{ pastes?: unknown }} */ (waiting);
+  const tasks = Array.isArray(pastes) ? pastes.filter(isPasteTask) : [];
+  const count = items.length + tasks.length;
   const phrase = byId('phrase');
   phrase.textContent = typeof answer.phrase === 'string' ? `Your phrase: ${answer.phrase}` : '';
   phrase.hidden = typeof answer.phrase !== 'string';
-  byId('queue').replaceChildren(...items.map(card));
+  byId('queue').replaceChildren(...items.map(card), ...tasks.map(pasteCard));
   byId('tools').hidden = false;
   if (outcome === undefined) {
-    if (items.length === 0) notifier.say('Nothing waits.');
+    if (count === 0) notifier.say('Nothing waits.');
   } else {
-    notifier.say(items.length === 0 ? `${outcome} Nothing else waits.` : outcome);
+    notifier.say(count === 0 ? `${outcome} Nothing else waits.` : outcome);
   }
 }
 

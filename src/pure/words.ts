@@ -34,6 +34,9 @@ export const ownerEndsLine = (platform: string): string => `End the old key on $
 export const reasonLine = (machine: string, agent: string, text: string): string => `Reason given by ${machine}/${agent} (not checked): ${text}`;
 export const enrolSentence = (label: string, address: string): string => `enrol ${label} for relay (request seen from ${address}; the label and the address are not checked)`;
 
+/** KBOX-34 (revision 11): an add_key that names a machine grants it the key as soon as the key is made. */
+const machineCanUseLine = (machine: string): string => `The machine ${machine} can use it as soon as it is made.`;
+
 const short = (h: string): string => h.slice(0, 12);
 
 const where = (d: Destination): string => {
@@ -112,6 +115,7 @@ function sentences(action: Action, ctx: PageContext): string[] {
         `Scope: ${action.scope.items.length === 0 ? 'none' : action.scope.items.join(', ')}.`,
         ...(action.location === undefined ? [] : [locationLine(action.location)]),
         ...(action.mark_admin === true ? [FIXED.keptAsAdmin] : []),
+        ...(action.label === undefined ? [] : [machineCanUseLine(action.label)]),
       ];
     case 'delete_key':
       return [`Delete the key ${action.keyref} at its platform.`, ...deletionLines(ctx.deletion)];

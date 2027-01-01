@@ -2,7 +2,7 @@
 // never shows in arguments or output. Against the real approval core behind a TLS front; the waits that take minutes run `main` in
 // process with a clock and a transport of the test's own.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, renameSync, statSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -64,6 +64,25 @@ test('connect with the window already open is accepted at once', async (t) => {
   const done = await runKbox(t, home, ['connect', '--box', origin, '--label', 'desk-control']);
   assert.equal(done.status, 0, done.stderr);
   assert.equal(existsSync(home.file), true);
+});
+
+test('connecting to a new box sets the key list of the box before aside: a stolen box still has its list after the next status', async (t) => {
+  const w = await approveWorld(t);
+  const home = await kboxHome(t);
+  const origin = await tlsFront(t, home, join(w.stateDir, '..', 'http.sock'));
+  const before = '{"taken_at":1,"keys":[{"keyref":"openai/p/STOLEN","platform":"openai","projects":["p"],"class":"master","platform_key_ids":[]}]}\n';
+  mkdirSync(home.dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(home.dir, 'keys.json'), before, { mode: 0o600 });
+  await openWindow(w, 'desk-control');
+  const connected = await runKbox(t, home, ['connect', '--box', origin, '--label', 'desk-control']);
+  assert.equal(connected.status, 0, connected.stderr);
+  const aside = readdirSync(home.dir).filter((name) => /^keys-before-.*\.json$/.test(name));
+  assert.equal(aside.length, 1, connected.stdout);
+  const kept = join(home.dir, aside[0] ?? '');
+  assert.ok(connected.stdout.includes(kept), 'connect says where the earlier list is');
+  const status = await runKbox(t, home, ['status']);
+  assert.equal(status.status, 0, status.stderr);
+  assert.deepEqual([readFileSync(kept, 'utf8'), mode(kept)], [before, 0o600]);
 });
 
 test('connect never overwrites a pass: it says so and the file is untouched', async (t) => {

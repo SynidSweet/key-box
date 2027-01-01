@@ -15,7 +15,11 @@ First connect this machine, once:
 
 Then:
   kbox status [--json]
-      The box's release, its machines and keys, and what waits on the phone.
+      The box's release, its machines and keys, and what waits on the phone. It also keeps the names
+      of the keys on this machine, for \`kbox keys\`.
+  kbox keys
+      Prints the key names that the last status kept, master keys first. Needs no box: use it to
+      know what to replace if the box is lost or stolen.
   kbox add-key --platform <p> --name <NAME> --project <label> [--project <label>]
                [--scope <item>] [--at-project <id>] [--at-region <r>] [--admin] [--label <machine>]
       Adds a key. NAME is in capitals, like OPENAI_API_KEY. --at-project and --at-region say where
@@ -37,6 +41,7 @@ The pass is in ~/.config/keybox/control (or $KBOX_HOME). It is never printed.`;
 
 export type Command =
   | { readonly verb: 'help' }
+  | { readonly verb: 'keys' }
   | { readonly verb: 'connect'; readonly origin: string; readonly label: string | undefined }
   | { readonly verb: 'status'; readonly json: boolean }
   | { readonly verb: 'update'; readonly commit: string; readonly repo: string | undefined; readonly wait: boolean }
@@ -83,6 +88,7 @@ const VERBS: Readonly<Record<string, (args: readonly string[]) => ParsedCommand>
     const s = split(args, { json: FLAG });
     return s === undefined || s.positionals.length > 0 ? bad('status takes only --json') : ok({ verb: 'status', json: s.values.json === true });
   },
+  keys: (args) => (args.length > 0 ? bad('keys takes nothing') : ok({ verb: 'keys' })),
   update: (args) => {
     const s = split(args, { repo: STRING, wait: FLAG });
     const [commit, ...rest] = s?.positionals ?? [];

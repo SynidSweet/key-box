@@ -1,7 +1,9 @@
 // What `kbox` says. Pure. Plain English; a refusal or failure is one line with what to do next.
 import { ENROL_LABEL } from '../../src/pure/actions.ts';
 import type { Meta, OverBudget } from './answers.ts';
+import type { KeyClass } from '../../src/ports/types.ts';
 import type { Failure } from './box.ts';
+import type { KeptList } from './kept-list.ts';
 
 /** Text the box sent, kept from steering the terminal. */
 export const clean = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
@@ -25,6 +27,8 @@ const NEXT: Readonly<Record<string, string>> = {
   key_exists: 'a key of this name is there already; see `kbox status`',
   run_exists: 'a change of this key is still running; see `kbox status` and try again later',
   key_deleting: 'this key is being deleted',
+  mark_on_master: 'this is a master key, which is never lent and is not kept as an admin key: leave out --admin',
+  label_on_master: 'this is a master key, which is never lent to a machine: leave out --label',
   location_missing: 'this key needs to know where its platform holds it; add --at-project or --at-region',
   location_bad_value: 'check the value of --at-project or --at-region',
   location_field_unknown: 'this platform does not take that --at option',
@@ -69,5 +73,16 @@ export function statusLines(meta: Meta, over: readonly OverBudget[] | null): str
     ...section('Keys', meta.keys.map((k) => `${k.keyref}  ${k.class}  ${k.status}  next change ${k.nextChangeAt === null ? 'not planned' : `${day(k.nextChangeAt)} UTC`}`)),
     ...section('Waiting for approval on the phone', meta.waiting.map((w) => `${w.title}  (until ${day(w.expiresAt)} UTC)`)),
     ...(over === null || over.length === 0 ? [] : section('Over budget on the box', over.map((o) => `${o.item}  measured ${o.measured} ${o.unit}, budget ${o.budget} ${o.unit}`))),
+  ];
+}
+
+/** The one whose theft costs most comes first. */
+const BY_RISK: Readonly<Record<KeyClass, number>> = { master: 0, admin: 1, ordinary: 2 };
+
+export function keptLines(kept: KeptList): string[] {
+  const keys = [...kept.keys].sort((a, b) => BY_RISK[a.class] - BY_RISK[b.class]);
+  return [
+    `The keys the box held at ${day(kept.taken_at)} UTC, the most dangerous first:`,
+    ...(keys.length === 0 ? ['  none'] : keys.map((k) => `  ${clean(`${k.class}  ${k.keyref}  platform ${k.platform}  projects ${k.projects.join(', ')}  platform key ids ${k.platform_key_ids.join(', ') || 'none known'}`)}`)),
   ];
 }

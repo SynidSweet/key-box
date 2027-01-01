@@ -949,26 +949,37 @@ The Secret Manager destination's `remove` still answers `remove_unsupported`, so
 
 ## Revision 11 (the control program and the admin mark)
 
-A key that programs on a machine use through the relay has to be an admin key (`KBOX-3`), and until now only a platform's classification could make one: `POST /api/keys` refused the mark that `KBOX-53`'s `add_key` already carries. This revision lets the route take it, and says so on the phone. It also records that the program which calls the machine API now lives in this repository. It adds no new requirement number: it amends existing requirements, and each amendment below is marked "Amended in revision 11" at the rule's own place.
+A key that programs on a machine use through the relay has to be an admin key (`KBOX-3`), and until now only a platform's classification could make one: `POST /api/keys` refused the mark that `KBOX-53`'s `add_key` already carries. This revision lets the route take it, and says so on the phone. The phone also says which machine gets a new key, and its app lists what waits to be pasted. It also records that the program which calls the machine API now lives in this repository. It adds no new requirement number: it amends existing requirements, and each amendment below is marked "Amended in revision 11" at the rule's own place.
 
 **Amendments, each also marked "Amended in revision 11" at the rule's own place.**
 
 **`KBOX-34`, `mark_admin` on `POST /api/keys`.**
 
-The body becomes `{platform, name, projects, scope, location?, label?, destinations?, rotate_every_days?, mark_admin?}`. `mark_admin` is only ever `true`; any other value is `bad_request`. It is the `add_key` action's member of the same name, so the class, the approval, the stored mark and the action digest follow from `KBOX-15`, `KBOX-53` and `KBOX-9`: on a platform with an issuer a marked key is answered `202 {keyref, class, approval_id}` and nothing is made before the approval; on a paste-source platform it opens a paste task. The mark only raises: a master result stays master.
+The body becomes `{platform, name, projects, scope, location?, label?, destinations?, rotate_every_days?, mark_admin?}`. `mark_admin` is only ever `true`; any other value is `bad_request`. It is the `add_key` action's member of the same name, so the class, the approval, the stored mark and the action digest follow from `KBOX-15`, `KBOX-53` and `KBOX-9`: on a platform with an issuer a marked key is answered `202 {keyref, class, approval_id}` and nothing is made before the approval; on a paste-source platform it opens a paste task. The mark only raises and never lowers a class. A master is never lent and the mark's sentence would be untrue for it, so `mark_admin` with a scope the adapter classes master is `rejected` (`mark_on_master`) before anything is opened.
 
-**"Fixed words on the box's pages", the mark.**
+**`KBOX-34`, `label` on `POST /api/keys`.**
+
+`label` names the machine that may use the new key. It is granted as soon as the key is made: at once for a key made at once, on the approval for an approved `add_key`, and on the paste for a paste task, whose proof over the action (`label` included) is the approval of that grant. A `label` on a master result is `rejected` (`label_on_master`) before anything is opened, since a master is never lent.
+
+**"Fixed words on the box's pages", the mark and the machine.**
 
 The page of an `add_key` that carries the mark, on the approval page and on the paste page alike, says: "It is kept as an admin key: every change to it asks you, and a machine you allow can use it through the box without seeing it."
 
+The page of an `add_key` that carries a `label`, on both pages alike, says: "The machine <label> can use it as soon as it is made."
+
+**`KBOX-12`, what waits to be pasted.**
+
+The app's front page, after Open, shows each pending paste task (`GET /app/pastes`) as a card with the task's title and a button "Paste it" that leads to the task's paste page, beside the approvals. It says "Nothing waits." only when neither an approval nor a paste task waits. The box still sends no link to a task.
+
 **The control program (a note; no rule for the box).**
 
-`scripts/kbox.ts` runs on a workstation, never on the box, and calls the routes of scope `control` (`KBOX-29` to `KBOX-31`, `KBOX-34`, `KBOX-53`, and `POST /api/updates` of `KBOX-6`). It holds its pass in a file only its user can read.
+`scripts/kbox.ts` runs on a workstation, never on the box, and calls the routes of scope `control` (`KBOX-29` to `KBOX-31`, `KBOX-34`, `KBOX-53`, and `POST /api/updates` of `KBOX-6`). It holds its pass in a file only its user can read. After each successful `status` it keeps beside the pass the names of the box's keys (reference, platform, projects, class and the platform's ids of the live generations, never a value), which `kbox keys` prints without the box.
 
 **Marker lines.** Each marker is placed at the end of its rule, or at the end of the line it amends.
 
-- `KBOX-34`: "**Amended in revision 11:** `POST /api/keys` takes `mark_admin`. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-34`."
-- "Fixed words on the box's pages": "**Amended in revision 11:** the page of a marked `add_key` says it is kept as an admin key. See "Revision 11 (the control program and the admin mark)", Amendments, row "Fixed words on the box's pages"."
+- `KBOX-12`: "**Amended in revision 11:** the app's front page lists the paste tasks. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-12`."
+- `KBOX-34`: "**Amended in revision 11:** `POST /api/keys` takes `mark_admin`, and `label` grants on every path. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-34`."
+- "Fixed words on the box's pages": "**Amended in revision 11:** the page of a marked `add_key` says it is kept as an admin key, and that of one with a `label` names the machine. See "Revision 11 (the control program and the admin mark)", Amendments, row "Fixed words on the box's pages"."
 
 ## In plain words
 
@@ -1619,7 +1630,9 @@ Test (`test/key-routes.test.ts`): each route's response shape pinned; the three 
 
 **Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-34`.
 
-**Amended in revision 11:** `POST /api/keys` takes `mark_admin`. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-34`.
+**Amended in revision 11:** `POST /api/keys` takes `mark_admin`, and `label` grants on every path. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-34`.
+
+**Amended in revision 11:** the app's front page lists the paste tasks. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-12`.
 
 **`KBOX-57` Placement: one stored location per key.** Source: design §5.1, §5.4; decided 2026-11-12. A key's location is where its platform holds it: `{region?, project?}`, platform names only. Each registry entry declares the fields it uses (`location`), each with a full-match pattern, the classes that must name it, and whether it names an upstream host; an entry that declares none takes no location. The location enters only as the `location` member of `POST /api/keys` and of the `add_key` action (`KBOX-53`); it is refused at proposal (`rejected`) when it names a field the entry does not declare (`location_field_unknown`), a value its pattern refuses (`location_bad_value`), or lacks a field the key's class must name (`location_missing`), and a scope item `region:…` or `project:…` on an entry that declares that field is refused (`location_in_scope`), so placement has one source. A location never lowers a class (`KBOX-15`).
 **Masters.** A platform's master for a key is the one row that: is master class on that platform; has a current generation the vault lends; has a stored location naming no field that the key's location lacks or names differently (an empty stored location covers every place); is master by its own `classify(scope, stored location)` (a row raised to master only by the `KBOX-15` floor, such as a Vercel project token, is no master); and, for each scope-item prefix in the entry's `masterItems` (Vercel `team:`), carries the same items with that prefix as the key. `projects` and row order never take part. Where a proposal needs the master (a key the issuer creates by run, or an entry with a `locationProver`), none is `rejected` (`no_master`) and two or more are `rejected` (`master_ambiguous`) before anything is proposed or opened; a run step that finds none or two fails with that code (`KBOX-17` rollback, one notice). The prover and the issuer get the master from this one rule. A key with an open delete run is no candidate (`KBOX-62`).
@@ -1921,7 +1934,7 @@ not stop an approved update that is malicious." (`KBOX-46`); the two recovery ca
 
 **Amended in revision 10:** a pasted value refused `duplicate` reads "Already in the box: not added again." on the paste page. See "Revision 10 (tidy and design notes)", Amendments, row "Fixed words on the box's pages".
 
-**Amended in revision 11:** the page of a marked `add_key` says it is kept as an admin key. See "Revision 11 (the control program and the admin mark)", Amendments, row "Fixed words on the box's pages".
+**Amended in revision 11:** the page of a marked `add_key` says it is kept as an admin key, and that of one with a `label` names the machine. See "Revision 11 (the control program and the admin mark)", Amendments, row "Fixed words on the box's pages".
 
 ## Journeys (one smoke test per journey, test-doctrine section 5)
 

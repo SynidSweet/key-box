@@ -2,17 +2,18 @@
 // undefined when the answer is not of that form; members the box may add later are passed over.
 import { ERROR_CODES } from '../../src/pure/errors.ts';
 import type { ErrorCode } from '../../src/pure/errors.ts';
+import type { KeyClass } from '../../src/ports/types.ts';
 
 export type Reader<T> = (json: unknown) => T | undefined;
 
 type Json = Readonly<Record<string, unknown>>;
-const object = (v: unknown): Json | undefined => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Json) : undefined);
-const string = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
-const count = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
-const oneOf = <const T extends string>(v: unknown, ...all: readonly T[]): T | undefined => all.find((a) => a === v);
+export const object = (v: unknown): Json | undefined => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Json) : undefined);
+export const string = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+export const count = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+export const oneOf = <const T extends string>(v: unknown, ...all: readonly T[]): T | undefined => all.find((a) => a === v);
 
 /** Every item read, or nothing. */
-function list<T>(v: unknown, read: Reader<T>): readonly T[] | undefined {
+export function list<T>(v: unknown, read: Reader<T>): readonly T[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const out: T[] = [];
   for (const item of v as unknown[]) {
@@ -43,10 +44,27 @@ export interface Meta {
   readonly cursor: number;
   readonly release: string;
   readonly epoch: string;
-  readonly keys: readonly { readonly keyref: string; readonly class: string; readonly status: string; readonly nextChangeAt: number | null }[];
+  readonly keys: readonly {
+    readonly keyref: string;
+    readonly platform: string;
+    readonly projects: readonly string[];
+    readonly class: KeyClass;
+    readonly status: string;
+    readonly nextChangeAt: number | null;
+    /** The platform's own ids of the generations that are live there; a generation with none stored has no entry. */
+    readonly platformKeyIds: readonly string[];
+  }[];
   readonly machines: readonly { readonly label: string; readonly scope: string; readonly revoked: boolean }[];
   readonly waiting: readonly { readonly title: string; readonly expiresAt: number }[];
 }
+
+export const readClass: Reader<KeyClass> = (v) => oneOf(v, 'ordinary', 'admin', 'master');
+
+/** One live generation's platform key id, null when the box stores none. */
+const readLiveId: Reader<{ readonly id: string | null }> = (v) => {
+  const id = object(v)?.['platform_key_id'];
+  return id === null || typeof id === 'string' ? { id } : undefined;
+};
 
 export const readMeta: Reader<Meta> = (json) => {
   const top = object(json);
@@ -57,11 +75,15 @@ export const readMeta: Reader<Meta> = (json) => {
   const keys = list(top?.['keys'], (v) => {
     const key = object(v);
     const keyref = string(key?.['keyref']);
-    const klass = string(key?.['class']);
+    const platform = string(key?.['platform']);
+    const projects = list(key?.['projects'], string);
+    const klass = readClass(key?.['class']);
+    const live = list(key?.['live_generations'], readLiveId);
     const status = string(key?.['status']);
     const due = object(key?.['schedule'])?.['next_due_at'];
     const nextChangeAt = due === null ? null : count(due);
-    return keyref === undefined || klass === undefined || status === undefined || nextChangeAt === undefined ? undefined : { keyref, class: klass, status, nextChangeAt };
+    if (keyref === undefined || platform === undefined || projects === undefined || klass === undefined || status === undefined || nextChangeAt === undefined || live === undefined) return undefined;
+    return { keyref, platform, projects, class: klass, status, nextChangeAt, platformKeyIds: live.flatMap((g) => (g.id === null ? [] : [g.id])) };
   });
   const machines = list(top?.['machines'], (v) => {
     const machine = object(v);
@@ -107,7 +129,7 @@ export const readFacts: Reader<{ readonly over: readonly OverBudget[] | null }> 
 export type AddedKey =
   | { readonly kind: 'made'; readonly keyref: string; readonly class: string; readonly status: string }
   | { readonly kind: 'approve'; readonly keyref: string; readonly class: string }
-  | { readonly kind: 'paste'; readonly keyref: string; readonly class: string; readonly pasteId: string };
+  | { readonly kind: 'paste'; readonly keyref: string; readonly class: string };
 
 export const readAddedKey: Reader<AddedKey> = (json) => {
   const answer = object(json);
@@ -115,10 +137,9 @@ export const readAddedKey: Reader<AddedKey> = (json) => {
   const klass = string(answer?.['class']);
   if (keyref === undefined || klass === undefined) return undefined;
   const status = string(answer?.['status']);
-  const pasteId = string(answer?.['paste_task_id']);
   if (status !== undefined) return { kind: 'made', keyref, class: klass, status };
   if (string(answer?.['approval_id']) !== undefined) return { kind: 'approve', keyref, class: klass };
-  return pasteId === undefined || !/^apr_[A-Za-z0-9_-]{16}$/.test(pasteId) ? undefined : { kind: 'paste', keyref, class: klass, pasteId };
+  return string(answer?.['paste_task_id']) === undefined ? undefined : { kind: 'paste', keyref, class: klass };
 };
 
 export const readProposed: Reader<{ readonly approvalId: string }> = (json) => {

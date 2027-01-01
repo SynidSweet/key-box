@@ -104,6 +104,9 @@ export function keyRoutes(deps: KeyRouteDeps): Route[] {
         const { klass, at } = placedKey(config, action);
         // KBOX-57: a key elsewhere is a new key; an existing reference is refused on every branch before anything is asked, opened or written.
         if (store.keyExists(keyref)) throw new ApiError('conflict', 'key_exists');
+        // KBOX-34: a master is never lent, so the page's sentences about the mark and about the machine would be untrue: refused before anything is opened.
+        if (klass === 'master' && action.mark_admin === true) throw rejected('mark_on_master');
+        if (klass === 'master' && action.label !== undefined) throw rejected('label_on_master');
         if (klass === 'master') return masterResult(deps, action, keyref, at, actor);
         if (config.create === 'paste') {
           if (klass === 'ordinary') throw rejected('no_issuer');
