@@ -327,6 +327,7 @@ outside the repo.
   so EVERY update was rolled back (`test/health-real-processes.test.ts` now asks both real programs; stand-ins had answered for them); and a
   second press of "Set up this phone", after a lost answer or after success, replaced the accepted keys and locked the phone out: new keys now
   take the place of the phone's own only when the box has them (`test/register-page.test.ts`).
+  A request written by a release that was rolled back closed the phone's whole list (`test/approvals-later-release.test.ts`).
   And one crash of `kb-join` at a boot left the box dead until its plug was pulled: the four boot programs now start again after a crash.
   Authorised S-795 edits, each a commit of its own: `test/bootstrap-pi.test.ts`, `test/bootstrap-text.test.ts`,
   `test/deploy-units.test.ts`, `test/kb-bench.test.ts`, `test/kb-join.test.ts`, `test/install-time-gate.test.ts` (new numbers and names).

@@ -6,18 +6,19 @@ import { approveWorld } from './support/approve-world.ts';
 import type { World } from './support/approve-world.ts';
 
 /** Two requests, the first of them as a later release would have written it. */
-async function afterRollback(t: Parameters<typeof approveWorld>[0], later: (action: Record<string, unknown>) => { kind: string; action: object }): Promise<{ w: World; old: string; kept: string }> {
+async function afterRollback(t: Parameters<typeof approveWorld>[0], later: (action: Record<string, unknown>) => { kind: string; action: object }): Promise<{ w: World; db: World['parts']['db']; old: string; kept: string }> {
   const w = await approveWorld(t);
+  const { db } = w.parts;
   const ask = (label: string, n: number): string => {
     const opened = w.propose({ kind: 'enrol', label, token_sha256: String(n).repeat(64), address: `198.51.100.${n}` }, 'box');
     assert.ok(opened);
     return opened.approval_id;
   };
   const [old, kept] = [ask('laptop', 1), ask('desk', 2)];
-  const row = w.core.db.prepare('SELECT action_json FROM approvals WHERE approval_id = ?').get(old) as { action_json: string };
+  const row = db.prepare('SELECT action_json FROM approvals WHERE approval_id = ?').get(old) as { action_json: string };
   const changed = later(JSON.parse(row.action_json) as Record<string, unknown>);
-  w.core.db.prepare('UPDATE approvals SET kind = ?, title = ?, action_json = ? WHERE approval_id = ?').run(changed.kind, 'Set the daily ceiling of laptop', JSON.stringify(changed.action), old);
-  return { w, old, kept };
+  db.prepare('UPDATE approvals SET kind = ?, title = ?, action_json = ? WHERE approval_id = ?').run(changed.kind, 'Set the daily ceiling of laptop', JSON.stringify(changed.action), old);
+  return { w, db, old, kept };
 }
 
 for (const [name, later] of [
@@ -38,8 +39,8 @@ for (const [name, later] of [
 }
 
 test('KBOX-7 a request it cannot read is never decided, and runs out at its time like any other', async (t) => {
-  const { w, old } = await afterRollback(t, () => ({ kind: 'set_ceiling', action: { kind: 'set_ceiling' } }));
-  const status = (): unknown => (w.core.db.prepare('SELECT status FROM approvals WHERE approval_id = ?').get(old) as { status: string }).status;
+  const { w, db, old } = await afterRollback(t, () => ({ kind: 'set_ceiling', action: { kind: 'set_ceiling' } }));
+  const status = (): unknown => (db.prepare('SELECT status FROM approvals WHERE approval_id = ?').get(old) as { status: string }).status;
   const other = (await w.queue())[0];
   assert.ok(other);
   assert.notEqual((await w.decide(old, 'approve', w.proofFor({ ...other, approval_id: old }))).status, 200);

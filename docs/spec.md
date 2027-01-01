@@ -971,6 +971,10 @@ The page of an `add_key` that carries a `label`, on both pages alike, says: "The
 
 The app's front page, after Open, shows each pending paste task (`GET /app/pastes`) as a card with the task's title and a button "Paste it" that leads to the task's paste page, beside the approvals. It says "Nothing waits." only when neither an approval nor a paste task waits. The box still sends no link to a task.
 
+**`KBOX-7`, a request a later release wrote.**
+
+An update that is rolled back (`KBOX-6`) can leave a pending request the earlier release cannot read: a new kind, a new member, a new requester. Reading it threw, so the whole list on the phone failed, and with it the approval of the update that would repair the box. Now such a request is left out of what can be decided, the others are shown, and `GET /app/queue` names it under `unreadable` (`[{title}]`, only when there is one). The phone shows its title without buttons; deciding it is refused (`conflict`, `later_release`); it expires at its time.
+
 **`KBOX-8` and `KBOX-12`, approvals do not wait for the paste list.**
 
 The front page reads both lists. When the paste list fails, the approvals are still shown, and then the failure is said: one of them may be the update that repairs the box. When the approvals fail, that failure is said and nothing is shown.
@@ -1040,6 +1044,7 @@ One dropped connection during the setup cost a whole card. apt tries each downlo
 - `KBOX-12`: "**Amended in revision 11:** the app's front page lists the paste tasks. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-12`."
 - `KBOX-34`: "**Amended in revision 11:** `POST /api/keys` takes `mark_admin`, and `label` grants on every path. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-34`."
 - `KBOX-6`, `KBOX-67`: "**Amended in revision 11:** the relay answers the health check, and an install has longer time limits. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-6` and `KBOX-67`."
+- `KBOX-7`: "**Amended in revision 11:** a request a later release wrote never closes the list. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-7`."
 - `KBOX-48`: "**Amended in revision 11:** the pinned Node and Caddy are 24.24.0 and 2.11.9. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-48`."
 - `KBOX-44`: "**Amended in revision 11:** the settings file of tailscaled also sets its port and flags. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-44`."
 - `KBOX-45`: "**Amended in revision 11:** core's staging directory is made at boot too. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-45`."
@@ -1312,7 +1317,7 @@ frees the slot. A proposal that would allow a `mustDeny` operation (`KBOX-25`) i
 scheduler's one-per-day staggering is in `KBOX-52`. Test (`test/slots.test.ts`, `FakeClock`): every row above as a case, one test per kind including `add_key`, `revoke_grant`, `remove_destination`, `approver_remove`, `vercel_set_team_setting` and a paste task; five `add_key` proposals with different names on one platform give one pending approval and one push; a paste task occupies the `add_key` slot and expires at 14 days; 50 unauthenticated enrol requests from 50 addresses give 50 proposals and one push; `approver_remove` of the last approver refused; update, approver-add, enrol (per source
 address) and demote (per key) each have one slot; a second token gets 409 and the same token replaces with no second push; a box rotation takes over a squatted
 slot and the squatter's pending assertion no longer applies; expiry at 14 days minus 1 ms and plus 1 ms; denial frees; no route accepts a list of actions; a
-canary in a requester reason is absent from push payloads.
+canary in a requester reason is absent from push payloads. **Amended in revision 11:** a request a later release wrote never closes the list. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-7`.
 
 **Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-7`.
 

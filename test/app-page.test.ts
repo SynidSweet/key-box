@@ -43,3 +43,12 @@ test('KBOX-8 KBOX-12 a failing paste list does not hide the approvals: an update
   assert.deepEqual(page.cards().map((c) => c.texts[0]), [APPROVAL.title]);
   assert.equal(page.status(), 'Try again shortly.');
 });
+
+test('KBOX-7 a request of a later version is a card with its title and no buttons', async (t) => {
+  const page = await openAppPage(t, (path) => (path === '/app/queue' ? { status: 200, json: { phrase: 'blue kettle', approvals: [], unreadable: [{ title: 'Set the daily ceiling of laptop' }] } } : { status: 200, json: { pastes: [] } }));
+  const [card] = page.cards();
+  assert.equal(card?.texts[0], 'Set the daily ceiling of laptop');
+  assert.match(card?.texts[1] ?? '', /later version/);
+  assert.deepEqual(card?.buttons, []);
+  assert.equal(page.status(), '');
+});

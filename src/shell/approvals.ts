@@ -84,6 +84,8 @@ export interface Approvals {
   propose(input: { readonly action: Action; readonly requester: Requester; readonly reason?: Reason }): Proposed;
   /** The pending approvals, each rendered with a fresh nonce. Viewing the queue marks the coalesced enrol push seen. */
   queue(): readonly QueueItem[];
+  /** The titles of pending requests a later release opened, which this one cannot read: the phone names them, without buttons. */
+  unreadable(): readonly { readonly title: string }[];
   decide(approvalId: string, decision: 'approve' | 'deny', proof: ProofBytes): Promise<DecideOutcome>;
   /** The status of the enrol proposal or machine for a token hash; undefined when the box knows nothing of it. */
   enrolStatus(tokenSha256: string): 'pending' | 'approved' | 'denied' | 'expired' | undefined;
@@ -111,6 +113,7 @@ export interface Approvals {
 interface Row {
   readonly approval_id: string;
   readonly kind: string;
+  readonly title: string;
   readonly slot: string;
   readonly opened_at: number;
   readonly expires_at: number;
@@ -123,13 +126,19 @@ interface Row {
   readonly proof_json: string | null;
 }
 
-const COLUMNS = 'approval_id, kind, slot, opened_at, expires_at, status, revision, requester, action_json, digest_hex, reason_json, proof_json';
+const COLUMNS = 'approval_id, kind, title, slot, opened_at, expires_at, status, revision, requester, action_json, digest_hex, reason_json, proof_json';
 
 function actionOf(row: Row): Action {
   const parsed = parseAction(JSON.parse(row.action_json));
   if (!parsed.ok) throw new ApiError('internal');
   return parsed.value;
 }
+
+/**
+ * False for a row a later release wrote, in a kind, a member or a requester this one does not know: an update that was rolled back can leave one
+ * (KBOX-6). Such a request is named on the phone and never decided; the others go on.
+ */
+const readable = (row: Row): boolean => parseAction(JSON.parse(row.action_json)).ok && parseRequester(row.requester) !== undefined;
 
 function requesterOf(row: Row): Requester {
   const r = parseRequester(row.requester);
@@ -184,7 +193,7 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
     expire(db.prepare("SELECT approval_id FROM approvals WHERE status = 'pending' AND expires_at <= ?").all(deps.clock.now()) as unknown as { approval_id: string }[]);
   };
   const expireNaming = (keyref: string): void => {
-    expire(pendingRows().filter((r) => {
+    expire(pendingRows().filter(readable).filter((r) => {
       const action = actionOf(r);
       return 'keyref' in action && action.keyref === keyref;
     }));
@@ -267,7 +276,7 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
   const queue = (): readonly QueueItem[] => {
     sweep();
     enrolPushUnseen = false;
-    return pendingRows().flatMap((r) => {
+    return pendingRows().filter(readable).flatMap((r) => {
       const action = actionOf(r);
       if (!decidable(action)) return [];
       const reason = r.reason_json === null ? undefined : (JSON.parse(r.reason_json) as Reason);
@@ -324,6 +333,7 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
     const held = row(approvalId);
     if (held === undefined) throw new ApiError('not_found');
     if (held.status !== 'pending') throw new ApiError('conflict', 'not_pending');
+    if (!readable(held)) throw new ApiError('conflict', 'later_release');
     if (decision === 'approve' && !decidable(actionOf(held))) throw new ApiError('conflict', 'no_registration');
     const digest = Uint8Array.from(Buffer.from(held.digest_hex, 'hex'));
     const challenge = decision === 'approve' ? approvalChallenge : denialChallenge;
@@ -354,6 +364,7 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
   return {
     propose,
     queue,
+    unreadable: () => pendingRows().filter((r) => !readable(r)).map((r) => ({ title: r.title })),
     decide,
     executed,
     sweep,
@@ -378,7 +389,7 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
     },
     pending(kind) {
       return pendingRows()
-        .filter((r) => r.kind === kind)
+        .filter((r) => r.kind === kind && readable(r))
         .map((r) => ({ approvalId: r.approval_id, action: actionOf(r) }));
     },
     storedProof(approvalId) {

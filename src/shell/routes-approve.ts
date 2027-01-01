@@ -259,7 +259,11 @@ export function approveRoutes(deps: ApproveRouteDeps): Route[] {
     }),
 
     // The viewer's own phrase rides with the queue: a view session needs the passkey and the device key (KBOX-9), so the phrase is never shown without both (KBOX-12).
-    route({ method: 'GET', path: '/app/queue', surface: 'phone', handle: ({ cookie }) => ({ json: { phrase: approvers.phraseOf(viewerOf(cookie)), approvals: approvals.queue() } }) }),
+    route({ method: 'GET', path: '/app/queue', surface: 'phone', handle: ({ cookie }) => {
+      const phrase = approvers.phraseOf(viewerOf(cookie));
+      const unreadable = approvals.unreadable();
+      return { json: { phrase, approvals: approvals.queue(), ...(unreadable.length === 0 ? {} : { unreadable }) } };
+    } }),
 
     route({
       method: 'POST',

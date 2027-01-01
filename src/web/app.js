@@ -75,6 +75,15 @@ function pasteCard(task) {
   return box;
 }
 
+/** A request of a later version of the box, which went back to this one: it is named, and nothing can be pressed. @param {string} title */
+function laterCard(title) {
+  const box = titled(title);
+  const line = browser().document.createElement('p');
+  line.textContent = 'A later version of the box opened this request, and this one cannot read it. It runs out by itself.';
+  box.append(line);
+  return box;
+}
+
 /** @param {Item} item */
 function card(item) {
   const doc = browser().document;
@@ -113,15 +122,16 @@ function card(item) {
 async function openQueue(outcome) {
   const [queue, waiting] = await Promise.allSettled([call('/app/queue'), call('/app/pastes')]);
   if (queue.status === 'rejected') throw queue.reason;
-  const answer = /** @type {{ phrase?: unknown, approvals?: unknown }} */ (queue.value);
+  const answer = /** @type {{ phrase?: unknown, approvals?: unknown, unreadable?: unknown }} */ (queue.value);
   const items = Array.isArray(answer.approvals) ? answer.approvals.filter(isItem) : [];
   const { pastes } = /** @type {{ pastes?: unknown }} */ (waiting.status === 'fulfilled' ? waiting.value : {});
   const tasks = Array.isArray(pastes) ? pastes.filter(isPasteTask) : [];
-  const count = items.length + tasks.length;
+  const later = Array.isArray(answer.unreadable) ? answer.unreadable.filter((v) => typeof v === 'object' && v !== null && typeof v.title === 'string') : [];
+  const count = items.length + tasks.length + later.length;
   const phrase = byId('phrase');
   phrase.textContent = typeof answer.phrase === 'string' ? `Your phrase: ${answer.phrase}` : '';
   phrase.hidden = typeof answer.phrase !== 'string';
-  byId('queue').replaceChildren(...items.map(card), ...tasks.map(pasteCard));
+  byId('queue').replaceChildren(...items.map(card), ...tasks.map(pasteCard), ...later.map((request) => laterCard(request.title)));
   byId('tools').hidden = false;
   if (waiting.status === 'rejected') throw waiting.reason;
   if (outcome === undefined) {
