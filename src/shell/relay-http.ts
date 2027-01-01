@@ -31,6 +31,8 @@ export const REQUEST_BODY_LIMIT = 32 * 1024 * 1024;
 // KBOX-14: the items form of Content-Range (0-24/* or */0): digits only, no unit word.
 const ITEMS_RANGE = /^(?:\d+-\d+|\*)\/(?:\d+|\*)$/;
 const GRANTS_PATH = '/r/_/grants';
+/** KBOX-6: kb-install's question on the unix socket after a switch. Caddy passes only `/r/*` here, so nobody outside the box can ask it. */
+const HEALTH_PATH = '/healthz';
 /** Methods whose empty body is still declared as `Content-Length: 0`. */
 const BODY_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH']);
 
@@ -40,6 +42,8 @@ export interface RelayDeps {
   readonly egress: Egress;
   /** The box's one host name: the relay URL of a key is `https://<host>/r/<address>`. Absent until the bootstrap sets it: then /r/_/grants is unavailable. */
   readonly domain: string | undefined;
+  /** H of the release this process runs from, which is its whole answer to `GET /healthz`; absent in a development run, where that path is not found. */
+  readonly release?: string;
   /** A fixed code when the relay itself could not do its job. Never text of a request, a value or an answer. */
   readonly journal: (code: string) => void;
 }
@@ -371,6 +375,8 @@ export function createRelayServer(deps: RelayDeps): RelayServer {
   }
 
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // No pass, no upstream and no audit row: the answer says only which release runs.
+    if (req.method === 'GET' && req.url === HEALTH_PATH && deps.release !== undefined) return sendJson(res, 200, JSON.stringify({ release: deps.release }));
     const trace: Trace = { route: 'unmatched', method: HTTP_METHODS.find((m) => m === req.method) ?? 'OTHER', status: 500, bytes: 0, confirmed: false };
     const gone = new AbortController();
     res.on('close', () => {
