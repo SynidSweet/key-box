@@ -235,7 +235,7 @@ runcmd:
     systemctl restart chrony tailscaled
   - |
     step measure "4 of 5: measuring this Pi (about two minutes)"
-    again "${KB_NODE:-/opt/keybox/current/bin/node}" /opt/keybox/current/src/cli/kb-bench.ts
+    again "${KB_NODE:-/opt/keybox/current/bin/node}" /opt/keybox/current/src/cli/kb-bench.ts || echo "This Pi was not measured. The setup goes on: the numbers are for reading, nothing waits for them." >&2
   # Enable without --now: from here every boot shows a code by itself, so bootcmd stays silent.
   - |
     step enable
