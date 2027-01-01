@@ -11,6 +11,11 @@ const PROOF_FRESH_MS = 5 * 60_000;
 
 const JOIN = '/recover/register';
 const LOST = 'The answer was lost on the way, and the box may have taken this phone. Check that Tailscale is on, wait half a minute, then press the button again: it asks the box first.';
+/** What the box's refusal of the words means, by its code; its own message speaks of tokens. */
+const REFUSED = new Map([
+  ['root_refused', 'The box did not accept these twelve words. Compare them with its screen one by one, and press the button again. If they are right, they have been used or have run out: restart the box, and take the new ones.'],
+  ['code_refused', 'The box did not accept these words. Compare them with the other phone one by one. They work once and for ten minutes.'],
+]);
 const JOIN_LOST = 'The answer was lost on the way. If the other phone shows a request, deny it: this phone could not show you the words to compare. Then start again with new words.';
 
 /** One registration at a time: the two buttons of the recovery page would take each other's keys. */
@@ -72,7 +77,8 @@ async function send(path, next, body) {
   const answer = await call(path, body).catch(async (/** @type {unknown} */ error) => {
     if (error instanceof NoAnswer) throw new Error(path === JOIN ? JOIN_LOST : LOST, { cause: error });
     if (error instanceof Error && 'status' in error && typeof error.status === 'number' && error.status < 500) await dropNext();
-    throw error;
+    const words = error instanceof Error && 'code' in error ? REFUSED.get(String(error.code)) : undefined;
+    throw words === undefined ? error : new Error(words, { cause: error });
   });
   if (path !== JOIN) await adopt(next);
   return answer;

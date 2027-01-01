@@ -137,7 +137,9 @@ runcmd:
   # one; not with FONT=, which setupcon writes twice into its boot script, and setfont then refuses it.
   - |
     printf '%s\n' 'ACTIVE_CONSOLES="/dev/tty[1-6]"' 'CHARMAP="UTF-8"' 'CODESET="FullGreek"' 'FONTFACE="Terminus"' 'FONTSIZE="12x24"' 'VIDEOMODE=' > "$K/etc/default/console-setup"
-    setfont -C "$K/dev/tty1" /usr/share/consolefonts/FullGreek-Terminus24x12.psf.gz
+    # With no screen plugged in, or one in plain text mode, there is nothing to set it on: say so and go on. What setupcon keeps is set as soon as
+    # a screen appears (udev, on a new console) and at every start.
+    setfont -C "$K/dev/tty1" /usr/share/consolefonts/FullGreek-Terminus24x12.psf.gz || echo "The font of the screen was not set now: no screen yet, or one that cannot show it." >&2
     setupcon --save-only --force
   # Stage-0 time (M-G): the image's timesyncd gives a first plain time. Wait, with no deadline, for a sync that is at least the floor,
   # then stop timesyncd at once: from here only elapsed time moves the clock until chrony's first NTS update. This comes before any

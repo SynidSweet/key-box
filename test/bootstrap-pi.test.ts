@@ -343,7 +343,7 @@ test('KBOX-66 the screen gets a font that has the half blocks both square codes 
 test('KBOX-66 a screen that cannot take the font now, or is not plugged in yet, never stops the setup: it says so and goes on, and the font is kept for when there is one', async (t) => {
   const b = await bootstrap(t, { env: { FAKE_SETFONT: '71' } });
   assert.equal(b.status, 0, b.stderr);
-  assert.match(b.stdout, /The font of the screen was not set now/);
+  assert.match(b.stderr, /The font of the screen was not set now/);
   assert.ok(b.events.includes('setupcon --save-only --force'), b.events.join(' | '));
   assert.equal(b.file('var/lib/kb-bootstrap/stopped'), undefined);
 });
