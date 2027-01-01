@@ -172,6 +172,20 @@ test('connect whose answer is lost keeps the pass, because the box may have take
   assert.match(p.lines.join('\n'), /kbox status/);
 });
 
+test('connect whose answer is lost also sets the key list of the box before aside: the status it advises would write over it', async (t) => {
+  const before = '{"taken_at":1,"keys":[]}\n';
+  const p = await inProcess(t, () => ({ kind: 'lost', why: 'ECONNRESET' }));
+  mkdirSync(p.home.dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(p.home.dir, 'keys.json'), before, { mode: 0o600 });
+  assert.equal(await p.run(CONNECT), 3);
+  const aside = readdirSync(p.home.dir).filter((name) => /^keys-before-.*\.json$/.test(name));
+  assert.equal(aside.length, 1);
+  const kept = join(p.home.dir, aside[0] ?? '');
+  assert.equal(readFileSync(kept, 'utf8'), before);
+  assert.ok(p.lines.join('\n').includes(kept), 'connect says where the earlier list is');
+  assert.equal(existsSync(join(p.home.dir, 'keys.json')), false);
+});
+
 test('connect keeps the pass when the box failed inside, because it may have taken it before failing', async (t) => {
   const p = await inProcess(t, () => ({ kind: 'answer', status: 500, version: '1', body: Buffer.from('{"error":{"code":"internal","message":"m"}}') }));
   assert.equal(await p.run(CONNECT), 3);

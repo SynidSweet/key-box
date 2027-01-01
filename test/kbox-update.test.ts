@@ -6,6 +6,9 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { main } from '../scripts/kbox/cli.ts';
+import { systemDeps } from '../scripts/kbox.ts';
+import type { Exchange, Transport } from '../scripts/kbox/transport.ts';
 import { releaseHashOf, parseTar } from '../src/pure/tar.ts';
 import { tempDir } from './kit/index.ts';
 import { MADE_UP_PASS, fakeBox, git, kboxHome, refusal, repoOf, runKbox, startKbox, tlsFront } from './support/kbox-box.ts';
@@ -134,6 +137,31 @@ test('--wait that can no longer follow (the pass is refused) is exit 3, not an o
   const { run } = await scripted(t, [refusal(401, 'unauthorized')]);
   const done = await run('--wait');
   assert.equal(done.status, 3);
+});
+
+test('--wait ends with exit 3 when the box stays away for 20 minutes, longer than any install and its rollback take, and an answer in between starts the count anew', async (t) => {
+  const repo = await repoOf(t, FILES);
+  const home = await kboxHome(t);
+  home.writePass('https://box.example', MADE_UP_PASS);
+  const lines: string[] = [];
+  const MINUTE = 60_000;
+  let now = 0;
+  const json = (status: number, value: object): Exchange => ({ kind: 'answer', status, version: '1', body: Buffer.from(JSON.stringify(value)) });
+  const send: Transport = (sending) => {
+    if (sending.path === '/api/meta') return Promise.resolve(json(200, META));
+    if (sending.method === 'POST') {
+      const parsed = parseTar(Buffer.from(sending.body ?? new Uint8Array()));
+      assert.ok(parsed.ok);
+      return Promise.resolve(json(201, { approval_id: ID, hash: releaseHashOf(parsed.entries), base: 'a'.repeat(64) }));
+    }
+    now += MINUTE; // what one failed question costs at most
+    return Promise.resolve(now > 15 * MINUTE && now <= 16 * MINUTE ? json(200, { cursor: 8, events: [] }) : { kind: 'not_sent', why: 'ECONNREFUSED' });
+  };
+  const say = (line: string): void => void lines.push(line);
+  const deps = { ...systemDeps(), env: { KBOX_HOME: home.dir, PATH: process.env['PATH'] }, out: say, err: say, now: () => now, sleep: (ms: number) => Promise.resolve(void (now += ms)), onInterrupt: () => () => undefined, send };
+  assert.equal(await main(['update', repo.commit, '--repo', repo.dir, '--wait'], deps), 3, lines.join('\n'));
+  assert.ok(now > 36 * MINUTE && now < 39 * MINUTE, `gave up at ${now / MINUTE} minutes`);
+  assert.match(lines.join('\n'), /not known.*kbox status/s);
 });
 
 test('--wait ignores the events of other approvals', async (t) => {

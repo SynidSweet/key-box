@@ -99,6 +99,10 @@ test('KBOX-65 apt waits up to 30 minutes for the package lock a first-boot apt-d
   assert.match(cloudInit, /  - path: \/etc\/apt\/apt\.conf\.d\/50keybox-lock\n    permissions: '0644'\n    content: \|\n      DPkg::Lock::Timeout "1800";\n/);
 });
 
+test('KBOX-65 a later system update never stops at a settings file the box has replaced: dpkg keeps ours and goes on, since nobody can answer it', () => {
+  assert.match(cloudInit, /  - path: \/etc\/apt\/apt\.conf\.d\/50keybox-lock\n(?:    .*\n)+?      Dpkg::Options \{ "--force-confdef"; "--force-confold"; \};\n/);
+});
+
 test('KBOX-48 a network hiccup does not cost a new card: apt and root\'s curl try a failed download again, by files cloud-init writes before runcmd; every checksum is still asked for after', () => {
   assert.match(cloudInit, /  - path: \/etc\/apt\/apt\.conf\.d\/50keybox-lock\n(?:    .*\n)+?      Acquire::Retries "5";\n/);
   const curlrc = /  - path: \/root\/\.curlrc\n    permissions: '0600'\n    content: \|\n((?:      .*\n)+)/.exec(cloudInit)?.[1] ?? '';

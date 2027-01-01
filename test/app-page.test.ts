@@ -37,3 +37,9 @@ test('KBOX-12 a failing paste list is shown as a failure, never as "Nothing wait
   const page = await openAppPage(t, (path) => (path === '/app/queue' ? { status: 200, json: { phrase: 'blue kettle', approvals: [] } } : { status: 503, json: { error: { message: 'Try again shortly.' } } }));
   assert.equal(page.status(), 'Try again shortly.');
 });
+
+test('KBOX-8 KBOX-12 a failing paste list does not hide the approvals: an update that could repair the box can still be approved', async (t) => {
+  const page = await openAppPage(t, (path) => (path === '/app/queue' ? { status: 200, json: { phrase: 'blue kettle', approvals: [APPROVAL] } } : { status: 503, json: { error: { message: 'Try again shortly.' } } }));
+  assert.deepEqual(page.cards().map((c) => c.texts[0]), [APPROVAL.title]);
+  assert.equal(page.status(), 'Try again shortly.');
+});
