@@ -14,7 +14,7 @@ Description=vm-rehearsal stand-in for tailscaled (never on a real box)
 Before=kb-join.service caddy.service
 [Service]
 RuntimeDirectory=tailscale
-ExecStartPre=/bin/sh -c 'for n in /sys/class/net/*; do if [ "\$\$(cat \$\$n/address)" = 52:54:00:00:00:02 ] && [ "\$\${n##*/}" != tailscale0 ]; then ip link set "\$\${n##*/}" down; ip link set "\$\${n##*/}" name tailscale0; fi; done; ip addr replace 100.101.0.15/24 dev tailscale0; ip link set tailscale0 up'
+ExecStartPre=/bin/sh -c 'for n in /sys/class/net/*; do if [ "\$\$(cat \$\$n/address)" = 52:54:00:00:00:02 ] && [ "\$\${n##*/}" != tailscale0 ]; then ip link set "\$\${n##*/}" down; ip link set "\$\${n##*/}" name tailscale0; fi; done; ip addr replace 100.101.0.15/24 dev tailscale0; ip link set tailscale0 up; ip route replace 172.16.0.0/12 via 100.101.0.2 dev tailscale0'
 ExecStart=/usr/bin/python3 /opt/kbh/standin.py $DOMAIN
 [Install]
 WantedBy=multi-user.target
