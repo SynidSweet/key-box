@@ -4,7 +4,7 @@ import { HELP, parseCommand } from './args.ts';
 import type { Command } from './args.ts';
 import { boxAt } from './box.ts';
 import type { Box } from './box.ts';
-import { addKey, propose, status } from './commands.ts';
+import { addKey, keys, propose, status } from './commands.ts';
 import { connect } from './connect.ts';
 import type { Deps } from './deps.ts';
 import { drillCommit } from './git.ts';
@@ -38,6 +38,8 @@ function run(deps: Deps, command: Command): Promise<number> | number {
     case 'help':
       deps.out(HELP);
       return 0;
+    case 'keys':
+      return keys(deps);
     case 'connect':
       return connect(deps, command.origin, command.label);
     case 'status':

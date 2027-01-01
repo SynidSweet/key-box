@@ -1,10 +1,12 @@
-// The verbs that are one call: status, add-key, propose (grant included).
+// The verbs that are one call: status, add-key, propose (grant included); and `keys`, which prints what `status` kept.
 import type { Action } from '../../src/pure/actions.ts';
 import { titleOf } from '../../src/pure/words.ts';
 import type { AddedKey } from './answers.ts';
 import type { Box } from './box.ts';
 import type { Deps } from './deps.ts';
-import { clean, exitOf, failureLine, statusLines } from './words.ts';
+import { keptOf, loadKept, saveKept } from './kept-list.ts';
+import { passPlace } from './pass-file.ts';
+import { clean, exitOf, failureLine, keptLines, statusLines } from './words.ts';
 
 export async function status(deps: Deps, box: Box, json: boolean): Promise<number> {
   const meta = await box.meta();
@@ -32,6 +34,21 @@ export async function status(deps: Deps, box: Box, json: boolean): Promise<numbe
       }),
     );
   } else for (const line of statusLines(meta.value, over)) deps.out(line);
+  const saved = saveKept(passPlace(deps.env).dir, keptOf(meta.value, deps.now()));
+  if (!saved.ok) {
+    deps.err(`The key list for \`kbox keys\` (keys.json) was not kept: ${saved.why}.`);
+    return 1;
+  }
+  return 0;
+}
+
+export function keys(deps: Deps): number {
+  const kept = loadKept(passPlace(deps.env).dir);
+  if (kept.kind !== 'list') {
+    deps.err(kept.kind === 'none' ? 'No key list is kept here yet: run `kbox status` while the box can be reached.' : `${kept.why}.`);
+    return 1;
+  }
+  for (const line of keptLines(kept.list)) deps.out(line);
   return 0;
 }
 

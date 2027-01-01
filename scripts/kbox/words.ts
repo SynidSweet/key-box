@@ -1,7 +1,9 @@
 // What `kbox` says. Pure. Plain English; a refusal or failure is one line with what to do next.
 import { ENROL_LABEL } from '../../src/pure/actions.ts';
 import type { Meta, OverBudget } from './answers.ts';
+import type { KeyClass } from '../../src/ports/types.ts';
 import type { Failure } from './box.ts';
+import type { KeptList } from './kept-list.ts';
 
 /** Text the box sent, kept from steering the terminal. */
 export const clean = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
@@ -71,5 +73,16 @@ export function statusLines(meta: Meta, over: readonly OverBudget[] | null): str
     ...section('Keys', meta.keys.map((k) => `${k.keyref}  ${k.class}  ${k.status}  next change ${k.nextChangeAt === null ? 'not planned' : `${day(k.nextChangeAt)} UTC`}`)),
     ...section('Waiting for approval on the phone', meta.waiting.map((w) => `${w.title}  (until ${day(w.expiresAt)} UTC)`)),
     ...(over === null || over.length === 0 ? [] : section('Over budget on the box', over.map((o) => `${o.item}  measured ${o.measured} ${o.unit}, budget ${o.budget} ${o.unit}`))),
+  ];
+}
+
+/** The one whose theft costs most comes first. */
+const BY_RISK: Readonly<Record<KeyClass, number>> = { master: 0, admin: 1, ordinary: 2 };
+
+export function keptLines(kept: KeptList): string[] {
+  const keys = [...kept.keys].sort((a, b) => BY_RISK[a.class] - BY_RISK[b.class]);
+  return [
+    `The keys the box held at ${day(kept.taken_at)} UTC, the most dangerous first:`,
+    ...(keys.length === 0 ? ['  none'] : keys.map((k) => `  ${clean(`${k.class}  ${k.keyref}  platform ${k.platform}  projects ${k.projects.join(', ')}  platform key ids ${k.platform_key_ids.join(', ') || 'none known'}`)}`)),
   ];
 }
