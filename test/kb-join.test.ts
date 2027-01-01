@@ -678,13 +678,14 @@ test('KBOX-64 the gate path in src/pure/time-gate.ts is /run/keybox-time/ok and 
   assert.equal(readFileSync(join(REPO, 'src/pure/time-gate.ts'), 'utf8'), "export const TIME_OK_FILE = '/run/keybox-time/ok';\n");
 });
 
-test('KBOX-64 kb-join.service is a root oneshot on tty1 that waits for ever, never restarts, and has no device access', () => {
+// As of the spec's revision 11 (KBOX-64) a crash starts it again; a stop it decides itself, by an exit code, still does not.
+test('KBOX-64 kb-join.service is a root oneshot on tty1 that waits for ever, never restarts after a stop of its own, and has no device access', () => {
   const s = service('kb-join.service');
   const one = (key: string): string | undefined => s.get(key)?.[0];
   assert.equal(one('Type'), 'oneshot');
   assert.equal(one('RemainAfterExit'), 'yes');
   assert.equal(one('TimeoutStartSec'), 'infinity');
-  assert.equal(one('Restart'), 'no');
+  assert.equal(one('Restart'), 'on-abnormal');
   assert.equal(one('User'), 'root');
   assert.equal(one('StandardOutput'), 'tty');
   assert.equal(one('StandardError'), 'tty');
