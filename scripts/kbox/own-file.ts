@@ -80,3 +80,15 @@ export function writeOwn(path: string, text: string, over: 'new' | 'replace'): S
     return { ok: false, why: `${path} could not be written (${osErrorCode(error) ?? 'unknown fault'})` };
   }
 }
+
+/** Moves a file of ours aside to a name nothing has; `none` when there is no such file. */
+export function setAside(path: string, aside: string): Saved | { readonly ok: true; readonly none: true } {
+  try {
+    if (entry(path) === undefined) return { ok: true, none: true };
+    linkSync(path, aside);
+    rmSync(path);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, why: `${path} could not be moved to ${aside} (${osErrorCode(error) ?? 'unknown fault'})` };
+  }
+}

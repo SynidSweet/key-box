@@ -4,6 +4,7 @@ import { hashToken, newToken } from '../../src/pure/tokens.ts';
 import { systemRandom } from '../../src/shell/random.ts';
 import { boxAt } from './box.ts';
 import type { Deps } from './deps.ts';
+import { keepEarlier } from './kept-list.ts';
 import { loadPass, passPlace, removePass, savePass } from './pass-file.ts';
 import type { PassPlace } from './pass-file.ts';
 import { defaultLabel, exitOf, failureLine } from './words.ts';
@@ -40,6 +41,12 @@ export async function connect(deps: Deps, origin: string, named: string | undefi
       const reply = await box.enrol(hashToken(token), label);
       if (reply.kind === 'ok') {
         deps.out(`Connected as ${label}. The pass is in ${place.file}.`);
+        const earlier = keepEarlier(place.dir, deps.now());
+        if (!earlier.ok) {
+          deps.err(`${earlier.why}. It lists the keys of the box before: move it yourself before you run \`kbox status\`.`);
+          return 1;
+        }
+        if (earlier.path !== undefined) deps.out(`The key list of the box before is kept in ${earlier.path}.`);
         return 0;
       }
       if (reply.kind !== 'not_sent' && exitOf(reply, true) === 3) {

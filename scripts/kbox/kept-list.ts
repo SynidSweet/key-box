@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { KeyClass } from '../../src/ports/types.ts';
 import { count, list, object, readClass, string } from './answers.ts';
 import type { Meta, Reader } from './answers.ts';
-import { readOwn, writeOwn } from './own-file.ts';
+import { readOwn, setAside, writeOwn } from './own-file.ts';
 import type { Saved } from './own-file.ts';
 
 export interface KeptKey {
@@ -60,4 +60,15 @@ export function loadKept(dir: string): Kept {
   if (read.kind !== 'text') return read;
   const kept = parseKept(read.text);
   return kept === undefined ? { kind: 'unusable', why: `${fileIn(dir)} is not a key list` } : { kind: 'list', list: kept };
+}
+
+/**
+ * A new pass may be for a new box, whose `status` would write over the list of a stolen or dead one while its keys are still being ended.
+ * So connecting keeps the earlier list under its own name. Gives that name, or undefined when there was no list.
+ */
+export function keepEarlier(dir: string, now: number): { readonly ok: true; readonly path: string | undefined } | { readonly ok: false; readonly why: string } {
+  const aside = join(dir, `keys-before-${new Date(now).toISOString().replaceAll(':', '-')}.json`);
+  const moved = setAside(fileIn(dir), aside);
+  if (!moved.ok) return moved;
+  return { ok: true, path: 'none' in moved ? undefined : aside };
 }
