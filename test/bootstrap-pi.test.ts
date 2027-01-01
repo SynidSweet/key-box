@@ -327,7 +327,9 @@ test('KBOX-66 the screen gets a font that has the half blocks both square codes 
   const b = await bootstrap(t);
   assert.equal(b.status, 0, b.stderr);
   const font = 'FullGreek-Terminus24x12.psf.gz'; // in fonts-ubuntu-console on the raspi image; its table holds U+2580, U+2584 and U+2588 (read 2027-01-01)
-  assert.deepEqual((b.file('etc/default/console-setup') ?? '').split('\n').filter((l) => l !== '' && !l.startsWith('#')), ['ACTIVE_CONSOLES="/dev/tty[1-6]"', 'CHARMAP="UTF-8"', `FONT="${font}"`, 'VIDEOMODE=']);
+  assert.deepEqual((b.file('etc/default/console-setup') ?? '').split('\n').filter((l) => l !== '' && !l.startsWith('#')), ['ACTIVE_CONSOLES="/dev/tty[1-6]"', 'CHARMAP="UTF-8"', 'CODESET="FullGreek"', 'FONTFACE="Terminus"', 'FONTSIZE="12x24"', 'VIDEOMODE=']);
+  // Never FONT=: setupcon then writes the font twice into the script udev runs at boot, setfont refuses two fonts of 512 characters, and
+  // after a restart the recovery code was diamonds again (seen in the emulated machine, 2027-01-01).
   const set = b.events.indexOf(`setfont -C ${b.root}/dev/tty1 /usr/share/consolefonts/${font}`);
   const kept = b.events.indexOf('setupcon --save-only --force');
   assert.ok(set >= 0 && kept >= 0 && Math.max(set, kept) < b.events.indexOf('timedatectl show -p NTPSynchronized --value'), b.events.join(' | '));
