@@ -139,16 +139,11 @@ const keep = (which, record) => withDb((db) => db.transaction('approver', 'readw
 /** The keys of a registration that is not settled, or undefined. */
 export const nextApprover = () => recordOf('next');
 
-/** Says of the keys of this registration that they are on their way to the box. @param {OpenRegistration} open */
-export async function markNext(open) {
-  const next = await recordOf('next');
-  if (next !== undefined) await keep('next', { ...next, open });
-}
+/** Says of these keys that they are on their way to the box. @param {StoredApprover} next @param {OpenRegistration} open */
+export const markNext = (next, open) => keep('next', { credentialId: next.credentialId, deviceKey: next.deviceKey, open });
 
-/** The box has the keys of this registration: they are the phone's now. */
-export async function adoptNext() {
-  const next = await recordOf('next');
-  if (next === undefined) return;
+/** The box has accepted these keys: they are the phone's now. @param {StoredApprover} next */
+export async function adopt(next) {
   await keep('me', { credentialId: next.credentialId, deviceKey: next.deviceKey });
   await keep('next', null);
 }
@@ -157,8 +152,8 @@ export async function adoptNext() {
 export const dropNext = () => keep('next', null);
 
 /**
- * The approver this phone is, or undefined when it holds none (a new install, cleared data). A phone whose first registration has no certain
- * answer offers those keys: the box says whether it has them. @returns {Promise<StoredApprover | undefined>}
+ * The approver this phone is, or undefined when it holds none (a new install, cleared data). A phone that is none yet offers the keys of its
+ * open registration, whose answer was lost or which another phone has yet to approve: the box says whether it has them. @returns {Promise<StoredApprover | undefined>}
  */
 export const storedApprover = async () => (await recordOf('me')) ?? recordOf('next');
 
@@ -170,7 +165,7 @@ function buffer(v) {
 
 /**
  * Makes the passkey and the device key of a new approver, keeps the device key on this phone as `next`, and proves both over the
- * registration challenge. Returns the body members the box's /setup, /recover and /recover/register take.
+ * registration challenge. Returns the body members the box's /setup, /recover and /recover/register take, and the keys themselves.
  * @param {Uint8Array} nonce
  */
 export async function registerApprover(nonce) {
@@ -195,7 +190,7 @@ export async function registerApprover(nonce) {
   const next = { credentialId, deviceKey: pair.privateKey };
   await keep('next', next);
   const approver = { credential_id: credentialId, cose_key: toB64u(key.coseKey), device_public_key: toB64u(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))) };
-  return { approver, proof: await prove(nonce, await registrationChallenge(nonce), next) };
+  return { approver, proof: await prove(nonce, await registrationChallenge(nonce), next), next };
 }
 
 /**

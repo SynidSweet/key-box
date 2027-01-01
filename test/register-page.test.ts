@@ -46,7 +46,8 @@ async function openPage(t: TestContext, path: '/setup' | '/recover', box: (path:
   return {
     press: async (route) => {
       await register(route ?? path, 'go', route === undefined ? DONE : 'This phone waits for an approver.');
-      assert.equal(elements.get('go')?.disabled, false, 'the button can be pressed again');
+      // (The other route has its own button on the page; here it shares this one.)
+      if (route === undefined) assert.equal(elements.get('go')?.disabled, false, 'the button can be pressed again');
       return elements.get('status')?.textContent ?? '';
     },
     made: phone.made,

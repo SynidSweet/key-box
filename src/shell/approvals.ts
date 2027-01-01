@@ -219,6 +219,8 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
     const title = titleOf(action);
     const digest = Buffer.from(actionDigest(action)).toString('hex');
     const now = deps.clock.now();
+    const unreadable = pendingIn(slot);
+    if (unreadable !== undefined && !readable(unreadable)) expire([unreadable]);
     const held = pendingIn(slot);
     const decision: SlotDecision = decideSlot(held === undefined ? undefined : requesterOf(held), requester);
     if (decision === 'taken' && held !== undefined) throw new ApiError('slot_taken', { pending_approval_id: held.approval_id });
@@ -310,11 +312,9 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
   };
 
   const interruptStranded: Approvals['interruptStranded'] = (except) => {
-    const marks = except.map(() => '?').join(', ');
-    const stranded = db
-      .prepare(`SELECT approval_id FROM approvals WHERE status = 'approved' AND result IS NULL ${except.length === 0 ? '' : `AND kind NOT IN (${marks})`} ORDER BY decided_at, approval_id`)
-      .all(...except) as unknown as { approval_id: string }[];
-    for (const { approval_id } of stranded) interruptOne(approval_id);
+    const open = db.prepare(`SELECT ${COLUMNS} FROM approvals WHERE status = 'approved' AND result IS NULL ORDER BY decided_at, approval_id`).all() as unknown as Row[];
+    // A request a later release wrote is resumed by nobody here, whatever its kind.
+    for (const r of open) if (!readable(r) || !except.some((kind) => kind === r.kind)) interruptOne(r.approval_id);
   };
   const interruptOne = (approvalId: string): boolean => {
     const interrupted = write(() => {
@@ -375,7 +375,7 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
       sweep();
       if (db.prepare('SELECT 1 AS one FROM machines WHERE token_sha256 = ?').get(tokenSha256) !== undefined) return 'approved';
       const rows = db.prepare(`SELECT ${COLUMNS} FROM approvals WHERE kind = 'enrol' ORDER BY opened_at DESC`).all() as unknown as Row[];
-      const found = rows.find((r) => {
+      const found = rows.filter(readable).find((r) => {
         const a = actionOf(r);
         return a.kind === 'enrol' && a.token_sha256 === tokenSha256;
       });
@@ -385,7 +385,7 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
     },
     waiting(kind) {
       const rows = db.prepare(`SELECT ${COLUMNS}, decided_at FROM approvals WHERE kind = ? AND status = 'approved' AND result IS NULL ORDER BY decided_at, approval_id`).all(kind) as unknown as (Row & { decided_at: number })[];
-      return rows.map((r) => ({ approvalId: r.approval_id, action: actionOf(r), decidedAt: r.decided_at }));
+      return rows.filter(readable).map((r) => ({ approvalId: r.approval_id, action: actionOf(r), decidedAt: r.decided_at }));
     },
     pending(kind) {
       return pendingRows()

@@ -7,7 +7,7 @@ Before=keybox.service
 
 [Service]
 Type=oneshot
-# After a crash (a signal or the time limit) it is started again: nobody can log in to do it. Not "direct": core (keybox.service) is ordered after this unit and
+# After a crash (a signal) it is started again: nobody can log in to do it. Not "direct": core (keybox.service) is ordered after this unit and
 # must not wait for the second try.
 Restart=on-abnormal
 RestartSec=5
