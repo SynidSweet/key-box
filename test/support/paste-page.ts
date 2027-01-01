@@ -3,6 +3,9 @@
 // to it and its answers come back. Importing this file does nothing; `openPastePage` installs the stubs and `t.after` removes them.
 import type { TestContext } from 'node:test';
 import { settle, waitUntil } from '../kit/index.ts';
+import { FakeElement, define, defineApprover } from './fake-browser.ts';
+
+export { FakeElement };
 
 export interface BoxRequest {
   readonly method: string;
@@ -15,30 +18,6 @@ export interface BoxReply {
 }
 /** What the box answers to one request of the page. */
 export type Box = (request: BoxRequest) => BoxReply;
-
-/** The few members of a page element the page's code uses. */
-export class FakeElement {
-  textContent: string | null = '';
-  hidden = false;
-  disabled = false;
-  value = '';
-  className = '';
-  children: (FakeElement | string)[] = [];
-  readonly attributes = new Map<string, string>();
-  readonly listeners: (() => void)[] = [];
-  append(...nodes: (FakeElement | string)[]): void {
-    this.children.push(...nodes);
-  }
-  replaceChildren(...nodes: (FakeElement | string)[]): void {
-    this.children = nodes;
-  }
-  setAttribute(name: string, value: string): void {
-    this.attributes.set(name, value);
-  }
-  addEventListener(_type: string, listener: () => void): void {
-    this.listeners.push(listener);
-  }
-}
 
 const IDS = ['phrase', 'words', 'one', 'hint-row', 'hint', 'value', 'send', 'use-spare', 'spares', 'spare-fields', 'add-field', 'send-spares', 'finish', 'status'] as const;
 type PageId = (typeof IDS)[number];
@@ -66,54 +45,16 @@ export function task(extra: { values_max?: number } = {}): Record<string, unknow
   return { paste_id: 'task1', title: 'Paste a key', lines: ['One line.'], phrase: 'blue-otter-nine', digest_b64: 'AAAA', nonce_b64: 'AAAA', ...extra };
 }
 
-const bytes = (n: number): ArrayBuffer => new Uint8Array(n).buffer;
-
 let pages = 0;
-
-function define(name: string, value: unknown, t: TestContext): void {
-  const before = Object.getOwnPropertyDescriptor(globalThis, name);
-  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
-  t.after(() => {
-    if (before === undefined) Reflect.deleteProperty(globalThis, name);
-    else Object.defineProperty(globalThis, name, before);
-  });
-}
-
-/** A fake of the browser's IndexedDB holding the one approver record the page's proof reads. */
-function indexedDbHolding(record: unknown): unknown {
-  return {
-    open() {
-      const request = { result: undefined as unknown, error: null, onsuccess: null as (() => void) | null, onerror: null, onupgradeneeded: null };
-      const db = {
-        transaction: () => ({
-          objectStore: () => ({
-            get() {
-              const get = { result: record, error: null, onsuccess: null as (() => void) | null, onerror: null };
-              queueMicrotask(() => get.onsuccess?.());
-              return get;
-            },
-          }),
-        }),
-      };
-      queueMicrotask(() => {
-        request.result = db;
-        request.onsuccess?.();
-      });
-      return request;
-    },
-  };
-}
 
 /** Loads a fresh instance of the page (its state is per instance) against `box`, with the task id in the address; waits for its first render. */
 export async function openPastePage(t: TestContext, box: Box): Promise<PastePage> {
   const requests: BoxRequest[] = [];
   const elements = new Map<string, FakeElement>(IDS.map((id) => [id, new FakeElement()]));
   let answered = 0;
-  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
   define('document', { getElementById: (id: string) => elements.get(id) ?? null, createElement: () => new FakeElement() }, t);
   define('location', { hostname: 'box.example', hash: '#task1' }, t);
-  define('indexedDB', indexedDbHolding({ credentialId: 'AAAA', deviceKey: pair.privateKey }), t);
-  define('navigator', { credentials: { get: () => Promise.resolve({ response: { authenticatorData: bytes(37), clientDataJSON: bytes(8), signature: bytes(8) } }) } }, t);
+  await defineApprover(t);
   define(
     'fetch',
     (path: string, init?: { method?: string; body?: string }) => {
