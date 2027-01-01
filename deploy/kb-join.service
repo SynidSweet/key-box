@@ -9,10 +9,11 @@ Wants=chrony.service tailscaled.service network-online.target
 
 [Service]
 Type=oneshot
-# A crash is tried again (a signal or the time limit, never an exit code: that is the program's own decision). Nobody can log in to do it.
-Restart=on-abnormal
+# A program that fails is started again: nobody can log in to do it. Exit 1 is its own decision to stop, whose words stay on the screen.
+Restart=on-failure
+RestartPreventExitStatus=1
 RestartSec=5
-# What requires this unit goes on waiting over a crash; otherwise the first one would leave the box dead until the next boot.
+# What waits for this unit goes on waiting over a failure; otherwise the first one would leave the box dead until the next boot.
 RestartMode=direct
 RemainAfterExit=yes
 # It waits for the time and for the owner as long as it takes; only a settled wrong name makes it exit 1.

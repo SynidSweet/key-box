@@ -1,7 +1,7 @@
 // The paste page (KBOX-12): the task's words, the owner's phrase, and a masked field. The paste goes with a passkey assertion and a device-key
 // signature over the paste challenge, which binds the action as the box stored it. A refusal keeps the field so the owner can retry; the field
 // is emptied only after the box stored the key.
-import { browser, byId, call, fromB64u, notifier, pasteChallenge, prove } from './webauthn-client.js';
+import { browser, byId, call, fromB64u, jsonOf, notifier, pasteChallenge, prove, reach } from './webauthn-client.js';
 
 /** @typedef {{ paste_id: string, title: string, lines: string[], phrase: string, platform_link?: string, digest_b64: string, nonce_b64: string, verify_hints?: string[], verify_hint?: string, values_max?: number, spares_usable?: number }} Task */
 
@@ -70,8 +70,8 @@ const pasteId = () => browser().location.hash.slice(1);
  * @returns {Promise<Task>}
  */
 async function load() {
-  const reply = await fetch(`/p/${pasteId()}`, { credentials: 'same-origin' });
-  const json = /** @type {{ error?: { message?: unknown } } | null} */ (await reply.json());
+  const reply = await reach(`/p/${pasteId()}`);
+  const json = /** @type {{ error?: { message?: unknown } } | null} */ (await jsonOf(reply));
   if (reply.status === 404) clearFields();
   if (!reply.ok) throw new Error(typeof json?.error?.message === 'string' ? json.error.message : `The box answered ${reply.status}.`);
   if (!isTask(json)) throw new Error('the box sent a task this page does not understand');
@@ -173,8 +173,8 @@ function addField() {
  * @param {string} path @param {unknown} body @returns {Promise<{ results: { index: number, outcome: string, code?: string }[] }>}
  */
 async function postSpares(path, body) {
-  const reply = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const json = /** @type {{ results?: unknown, error?: { message?: unknown } }} */ (await reply.json());
+  const reply = await reach(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const json = /** @type {{ results?: unknown, error?: { message?: unknown } }} */ (await jsonOf(reply));
   if (Array.isArray(json.results)) return { results: /** @type {{ index: number, outcome: string, code?: string }[]} */ (json.results) };
   throw new Error(typeof json.error?.message === 'string' ? json.error.message : `The box answered ${reply.status}.`);
 }

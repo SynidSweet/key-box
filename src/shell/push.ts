@@ -116,7 +116,10 @@ export function createPush(deps: PushDeps): Push & PushSubscriptions {
   return {
     subscribe(input: PushSubscriptionInput, approverId?: string): SubscribeResult {
       const parsed = parseSubscription(input, hosts);
-      if (!parsed.ok) return { ok: false, code: parsed.code };
+      if (!parsed.ok) {
+        deps.audit.append(failed(parsed.code));
+        return { ok: false, code: parsed.code };
+      }
       deps.store.addPushSubscription({ endpoint: parsed.endpoint.href, p256dh: input.p256dh, auth: input.auth }, approverId);
       return { ok: true };
     },

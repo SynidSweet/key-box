@@ -118,6 +118,12 @@ export interface Registration {
   readonly subscription?: PushSubscriptionInput;
 }
 
+/** A phone root has accepted. `notifications` is there when its push subscription was not: it approves, and gets no notices. */
+export interface Registered {
+  readonly approverId: string;
+  readonly notifications?: 'refused';
+}
+
 export interface Approvers {
   count(): number;
   ids(): readonly string[];
@@ -131,9 +137,9 @@ export interface Approvers {
   /** The approver of a live view session, from the raw Cookie header. */
   viewer(cookie: string | undefined): string | undefined;
   /** First approver (KBOX-49). Root checks the code; core's table changes only after `applied`. */
-  setup(code: string, registration: Registration): Promise<string>;
+  setup(code: string, registration: Registration): Promise<Registered>;
   /** Recovery (KBOX-20): the new approver replaces every other, each told by push first, after root checked the code. */
-  recover(code: string, registration: Registration): Promise<string>;
+  recover(code: string, registration: Registration): Promise<Registered>;
   /**
    * The first step of adding an approver (KBOX-53, spec revision 4): a one-time registration code (12 words, 10 minutes,
    * once) asked for by an approver in a view session. A newer code replaces it; a recovery, or removing the approver who
@@ -264,9 +270,9 @@ export function createApprovers(deps: ApproversDeps): Approvers {
     throw new ApiError('forbidden', 'root_refused');
   };
 
-  const subscribe = (subscription: PushSubscriptionInput | undefined, approverId: string): void => {
-    if (subscription !== undefined && !deps.push.subscribe(subscription, approverId).ok) throw new ApiError('rejected', 'bad_subscription');
-  };
+  /** Root has the approver by now, so a notification service the box does not know is no failure any more: the push adapter audits it, and the phone is told. */
+  const subscribe = (subscription: PushSubscriptionInput | undefined, approverId: string): Pick<Registered, 'notifications'> =>
+    subscription === undefined || deps.push.subscribe(subscription, approverId).ok ? {} : { notifications: 'refused' };
   const fingerprint = (action: ApproverAdd): string => approverFingerprint(action.cose_sha256, action.device_sha256, deps.wordlist);
   const awaits = (action: ApproverAdd): boolean => {
     expire();
@@ -308,9 +314,9 @@ export function createApprovers(deps: ApproversDeps): Approvers {
       const record = admit(reg);
       await askRoot({ kind: 'trust', change: 'setup', code, domain: deps.domain, approvers: [trusted(record)] });
       deps.store.putApprover(record);
-      subscribe(reg.subscription, record.approverId);
+      const notices = subscribe(reg.subscription, record.approverId);
       deps.audit.append({ action: 'approver.registered', subject: record.approverId, at: deps.clock.now(), detail: { via: 'setup' } });
-      return record.approverId;
+      return { approverId: record.approverId, ...notices };
     },
 
     async recover(code, reg) {
@@ -321,11 +327,11 @@ export function createApprovers(deps: ApproversDeps): Approvers {
       deps.store.replaceApprovers([record]);
       cancelAdds();
       deps.push.retainApprovers([record.approverId]);
-      subscribe(reg.subscription, record.approverId);
+      const notices = subscribe(reg.subscription, record.approverId);
       for (const r of others) deps.audit.append({ action: 'approver.removed', subject: r.approverId, at: deps.clock.now(), detail: { via: 'recovery' } });
       deps.audit.append({ action: 'recovery.used', subject: record.approverId, at: deps.clock.now() });
       deps.audit.append({ action: 'approver.registered', subject: record.approverId, at: deps.clock.now(), detail: { via: 'recovery' } });
-      return record.approverId;
+      return { approverId: record.approverId, ...notices };
     },
 
     startAdd(issuerId) {

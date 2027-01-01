@@ -126,6 +126,25 @@ export async function storedApprover() {
   return { credentialId, deviceKey };
 }
 
+/** @typedef {{ path: string, at: number }} OpenRegistration */
+
+/**
+ * The registration this phone has sent and has no certain answer to. It is kept beside the keys it sent, so a reload does not forget that the
+ * box may have them. @returns {Promise<OpenRegistration | undefined>}
+ */
+export async function openRegistration() {
+  const value = await withDb((db) => db.transaction('approver', 'readonly').objectStore('approver').get('me'));
+  const open = typeof value === 'object' && value !== null && 'open' in value ? value.open : undefined;
+  if (typeof open !== 'object' || open === null || !('path' in open) || !('at' in open)) return undefined;
+  return typeof open.path === 'string' && typeof open.at === 'number' ? { path: open.path, at: open.at } : undefined;
+}
+
+/** Marks the keys this phone holds as sent and unanswered, or, with undefined, as settled. @param {OpenRegistration | undefined} open */
+export async function markRegistration(open) {
+  const me = await storedApprover();
+  if (me !== undefined) await withDb((db) => db.transaction('approver', 'readwrite').objectStore('approver').put({ ...me, ...(open === undefined ? {} : { open }) }, 'me'));
+}
+
 /** @param {unknown} v @returns {ArrayBuffer} */
 function buffer(v) {
   if (!(v instanceof ArrayBuffer)) throw new Error('the authenticator answered in an unexpected shape');
@@ -202,26 +221,32 @@ const noAnswer = (cause) => {
   throw new NoAnswer(cause);
 };
 
+/** One request to the box; no answer is a `NoAnswer`. @param {string} path @param {RequestInit} [init] */
+export const reach = (path, init) => fetch(path, { credentials: 'same-origin', ...init }).catch(noAnswer);
+
+/** The JSON body of an answer; one cut short is no answer. @param {Response} reply @returns {Promise<unknown>} */
+export const jsonOf = (reply) => reply.json().catch(noAnswer);
+
 /**
  * One JSON call to the box. Resolves to the answer's JSON body, or rejects with the box's error code, or with `NoAnswer`.
  * @param {string} path @param {unknown} [body] @returns {Promise<unknown>}
  */
 export async function call(path, body) {
-  return answerOf(await fetch(path, body === undefined ? { credentials: 'same-origin' } : { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(noAnswer));
+  return answerOf(await reach(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
 }
 
 /** A POST with no body (a route that takes none, such as asking for a registration code). @param {string} path @returns {Promise<unknown>} */
 export async function post(path) {
-  return answerOf(await fetch(path, { method: 'POST', credentials: 'same-origin' }).catch(noAnswer));
+  return answerOf(await reach(path, { method: 'POST' }));
 }
 
 /**
  * The answer's JSON body, or the box's error as a rejection: the Error carries the box's message, the answer's `status` and, when the answer
- * names one, the refusal's code (`error.detail.code`) as its `code`, for a page that has words for it. A body cut short is no answer.
+ * names one, the refusal's code (`error.detail.code`) as its `code`, for a page that has words for it.
  * @param {Response} reply @returns {Promise<unknown>}
  */
 async function answerOf(reply) {
-  const json = /** @type {unknown} */ (await reply.json().catch(noAnswer));
+  const json = await jsonOf(reply);
   if (reply.ok) return json;
   const error = /** @type {{ error?: { message?: unknown, detail?: { code?: unknown } } }} */ (typeof json === 'object' && json !== null ? json : {}).error;
   const failure = new Error(typeof error?.message === 'string' ? error.message : `The box answered ${reply.status}.`);

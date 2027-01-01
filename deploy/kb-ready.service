@@ -7,9 +7,12 @@ Wants=keyrelay.service
 
 [Service]
 Type=oneshot
-# A crash is tried again (a signal or the time limit, never an exit code: that is the program's own decision). Nobody can log in to do it.
-Restart=on-abnormal
+# A program that fails is started again: nobody can log in to do it. Exit 1 is its own decision to stop, whose words stay on the screen.
+Restart=on-failure
+RestartPreventExitStatus=1
 RestartSec=5
+# What waits for this unit goes on waiting over a failure; otherwise the first one would leave the box dead until the next boot.
+RestartMode=direct
 RemainAfterExit=yes
 TimeoutStartSec=infinity
 User=root

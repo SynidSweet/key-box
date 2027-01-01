@@ -13,7 +13,7 @@ import type { Parsed } from '../pure/schemas.ts';
 import type { Reason } from '../pure/words.ts';
 import type { Approvals } from './approvals.ts';
 import { VIEW_COOKIE, VIEW_TTL_MS, parseNewApprover, parseProof } from './approvers.ts';
-import type { Approvers, ProofBytes, Registration } from './approvers.ts';
+import type { Approvers, ProofBytes, Registered, Registration } from './approvers.ts';
 import { parsedRoute, route } from './http.ts';
 import type { Reply, Route } from './http.ts';
 import type { MachineTokens } from './tokens.ts';
@@ -131,6 +131,9 @@ export const file = (name: string, type: string): Reply => ({ raw: { type, bytes
 
 const b64u = (b: Uint8Array): string => Buffer.from(b).toString('base64url');
 
+/** The answer to a phone root has accepted. */
+const registered = (r: Registered): Readonly<Record<string, string>> => ({ approver_id: r.approverId, ...(r.notifications === undefined ? {} : { notifications: r.notifications }) });
+
 export function approveRoutes(deps: ApproveRouteDeps): Route[] {
   const { approvals, approvers, tokens } = deps;
   const viewerOf = (cookie: string | undefined): string => {
@@ -217,7 +220,7 @@ export function approveRoutes(deps: ApproveRouteDeps): Route[] {
       parse: parseRegistration,
       handle: async ({ body }) => {
         if (approvers.count() > 0) throw new ApiError('not_found');
-        return { status: 201, json: { approver_id: await approvers.setup(body.code, body.registration) } };
+        return { status: 201, json: registered(await approvers.setup(body.code, body.registration)) };
       },
     }),
 
@@ -226,7 +229,7 @@ export function approveRoutes(deps: ApproveRouteDeps): Route[] {
       path: '/recover',
       surface: 'phone',
       parse: parseRegistration,
-      handle: async ({ body }) => ({ status: 201, json: { approver_id: await approvers.recover(body.code, body.registration) } }),
+      handle: async ({ body }) => ({ status: 201, json: registered(await approvers.recover(body.code, body.registration)) }),
     }),
 
     parsedRoute({
