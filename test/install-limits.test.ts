@@ -15,8 +15,8 @@ const unitLimitMs = (): number => {
   return Number(seconds) * 1000;
 };
 
-test('KBOX-6 a copy that uses all its time still leaves a restart, both load checks, a health check and the rollback restart inside the run', () => {
-  const afterCopy = RESTART_WITHIN_MS + 2 * SELF_CHECK_WITHIN_MS + MIN_HEALTH_MS + RESTART_WITHIN_MS;
+test('KBOX-6 a copy that uses all its time still leaves a restart, the load checks (they share one window), a health check and the rollback restart inside the run', () => {
+  const afterCopy = RESTART_WITHIN_MS + SELF_CHECK_WITHIN_MS + MIN_HEALTH_MS + RESTART_WITHIN_MS;
   assert.ok(COPY_DEADLINE_MS + afterCopy <= RUN_BUDGET_MS, `${COPY_DEADLINE_MS} + ${afterCopy} > ${RUN_BUDGET_MS}`);
 });
 

@@ -2,7 +2,7 @@
 // `*.request` entry of any type, answers each in the root-owned results directory, and:
 //   install: refuses unless `current` is the base the approval names and H is not that base; verifies the owner's approval
 //     itself against the root copy of the approvers; reads the staged tree through held descriptors (safe-open.ts) under the
-//     re-applied limits and name rules and a 60 s deadline; takes H from the bytes it read; checks every pinned binary;
+//     re-applied limits and name rules and a deadline (COPY_DEADLINE_MS); takes H from the bytes it read; checks every pinned binary;
 //     writes exactly those bytes into a root-owned release, switches `current`, restarts and rolls back a failed health check.
 //   trust: changes /etc/keybox/trust.json only on a proof by an approver in it (approver_add, approver_remove; each approval
 //     works once) or on a setup or recovery code root itself checks. An install approval works once too.
@@ -99,19 +99,20 @@ export function syncDirectory(dir: string): void {
   }
 }
 
-export const COPY_DEADLINE_MS = 60_000;
-/** kb-install.service has TimeoutStartSec=120s; a run plans to end 10 s before it (Node's start, the result files), so
+/** Every limit here is at least twice what the emulated arm64 machine of scripts/vm-rehearsal needed (copy 51.5 s, load check 10.1 s). */
+export const COPY_DEADLINE_MS = 150_000;
+/** kb-install.service has TimeoutStartSec=300s (only a new card can change that file); a run plans to end 10 s before it (Node's start, the result files), so
  * systemd never has to kill it. Every phase below is bounded by the time this leaves. */
-export const RUN_BUDGET_MS = 110_000;
+export const RUN_BUDGET_MS = 290_000;
 /** One `systemctl restart` of the three units, at most. The last this much of a run is the rollback's restart's alone:
  * no earlier phase is given time that reaches into it. */
-export const RESTART_WITHIN_MS = 15_000;
+export const RESTART_WITHIN_MS = 30_000;
 /** The new release's kb-install self-check, at most. */
-export const SELF_CHECK_WITHIN_MS = 10_000;
+export const SELF_CHECK_WITHIN_MS = 30_000;
 /** The least time worth a health check. */
 export const MIN_HEALTH_MS = 10_000;
-/** A copy (its reads, hashes and writes) ends early enough to leave a restart, a self-check, a health check and a rollback
- * restart inside the run. */
+/** A copy (its reads, hashes and writes) ends early enough to leave a restart, the load checks (kb-install's and kb-join's share one window),
+ * a health check and a rollback restart inside the run. */
 const AFTER_COPY_MS = 2 * RESTART_WITHIN_MS + SELF_CHECK_WITHIN_MS + MIN_HEALTH_MS;
 
 class Refusal extends Error {

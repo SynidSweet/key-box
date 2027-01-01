@@ -1,8 +1,8 @@
 // The Pi's budgets (design 3.8) and what is measured against them: the one home both kb-bench (the update rehearsal, first start) and
 // kb-join's ready mode (the start times and the memory with every service up) read. Availability budgets: a miss is a fact, never a stop.
 
-/** The `update.*` budgets are half of the installer's bounds (COPY_DEADLINE_MS 60 s, SELF_CHECK_WITHIN_MS 10 s): the pass is 2x headroom. */
-export const BUDGET = { copy_ms: 30_000, self_check_ms: 5_000, update_memory_kib: 65_536, core_start_ms: 20_000, relay_start_ms: 10_000, commit_p95_ms: 50, approval_ms: 500, relay_ms: 100, share_ms: 10_000 } as const;
+/** The `update.*` budgets are half of the installer's bounds (COPY_DEADLINE_MS 150 s, SELF_CHECK_WITHIN_MS 30 s): the pass is 2x headroom. */
+export const BUDGET = { copy_ms: 75_000, self_check_ms: 15_000, update_memory_kib: 65_536, core_start_ms: 20_000, relay_start_ms: 10_000, commit_p95_ms: 50, approval_ms: 500, relay_ms: 100, share_ms: 10_000 } as const;
 
 export interface OverItem {
   readonly item: string;
