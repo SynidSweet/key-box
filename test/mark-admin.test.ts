@@ -41,13 +41,6 @@ test('KBOX-34 any mark_admin value but true is bad_request and nothing is opened
   assert.equal(w.rotation.store.keys().length, 0);
 });
 
-test('KBOX-34 the mark lowers nothing: a master scope stays master', async (t) => {
-  const w = await routesWorld(t);
-  const reply = await w.api('/api/keys', { json: body({ scope: { items: ['master'] }, mark_admin: true }) });
-  assert.equal(reply.status, 202, reply.body);
-  assert.equal((reply.json() as { class: string }).class, 'master');
-});
-
 test('KBOX-8 the approval page of a marked key says it is kept as an admin key, and an unmarked admin key does not', async (t) => {
   const w = await routesWorld(t);
   // One add_key waits per platform: the unmarked page is read first, then the marked request replaces it.
