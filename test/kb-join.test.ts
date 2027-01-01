@@ -695,6 +695,16 @@ test('KBOX-64 kb-join.service is a root oneshot on tty1 that waits for ever, nev
   assert.deepEqual(section('kb-join.service', 'Install').get('WantedBy'), ['multi-user.target']);
 });
 
+test('KBOX-64 a boot program that crashes is started again, and what waits for it goes on waiting: nobody can log in to do it, and one crash left the box dead until its plug was pulled', () => {
+  for (const name of ['kb-join.service', 'kb-ready.service', 'kb-code.service', 'kb-install.service']) {
+    const s = service(name);
+    // Only a signal or the unit's time limit: an exit with a code is the program's own decision, whose words stay on the screen.
+    assert.deepEqual([s.get('Type'), s.get('Restart'), s.get('RestartSec')], [['oneshot'], ['on-abnormal'], ['5']], name);
+  }
+  // Without it systemd fails every start job that requires kb-join at its first crash, and the later success starts none of them (systemd 254 on).
+  assert.deepEqual(service('kb-join.service').get('RestartMode'), ['direct']);
+});
+
 test('KBOX-64 kb-join.service is ordered after kb-install.service with no Wants or Requires on it, and requires the firewall', () => {
   const u = section('kb-join.service', 'Unit');
   const after = words(u.get('After'));
