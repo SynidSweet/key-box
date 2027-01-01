@@ -74,3 +74,10 @@ test('grant and propose open an approval; a kind with its own route is refused b
   }
   assert.equal((await w.queue()).length, 2);
 });
+
+test('add-key --label for a master key says in plain words that a master is lent to no machine', async (t) => {
+  const { kbox } = await connected(t);
+  const done = await kbox(...ADD, '--scope', 'master', '--label', 'ws-1');
+  assert.equal(done.status, 1);
+  assert.match(done.stderr, /label_on_master.*never lent.*leave out --label/);
+});
