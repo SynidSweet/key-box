@@ -12,13 +12,13 @@ import { loadPass, passPlace } from './pass-file.ts';
 import { update } from './update.ts';
 
 /** Runs a verb that calls the box with the pass on disk. */
-async function withBox(deps: Deps, run: (box: Box, origin: string) => Promise<number>): Promise<number> {
+async function withBox(deps: Deps, run: (box: Box) => Promise<number>): Promise<number> {
   const held = loadPass(passPlace(deps.env));
   if (held.kind !== 'pass') {
     deps.err(held.kind === 'none' ? 'This machine has no pass yet: run `kbox connect --box https://<host>` first.' : `${held.why}; nothing was sent.`);
     return 1;
   }
-  return run(boxAt(held.pass.origin, deps.send, held.pass.token), held.pass.origin);
+  return run(boxAt(held.pass.origin, deps.send, held.pass.token));
 }
 
 function drill(deps: Deps, repo: string): number {
@@ -47,7 +47,7 @@ function run(deps: Deps, command: Command): Promise<number> | number {
     case 'drill':
       return drill(deps, repoOf(command.repo));
     case 'add-key':
-      return withBox(deps, (box, origin) => addKey(deps, box, origin, command.body));
+      return withBox(deps, (box) => addKey(deps, box, command.body));
     case 'propose':
       return withBox(deps, (box) => propose(deps, box, command.action));
   }

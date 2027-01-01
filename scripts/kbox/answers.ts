@@ -107,7 +107,7 @@ export const readFacts: Reader<{ readonly over: readonly OverBudget[] | null }> 
 export type AddedKey =
   | { readonly kind: 'made'; readonly keyref: string; readonly class: string; readonly status: string }
   | { readonly kind: 'approve'; readonly keyref: string; readonly class: string }
-  | { readonly kind: 'paste'; readonly keyref: string; readonly class: string; readonly pasteId: string };
+  | { readonly kind: 'paste'; readonly keyref: string; readonly class: string };
 
 export const readAddedKey: Reader<AddedKey> = (json) => {
   const answer = object(json);
@@ -115,10 +115,9 @@ export const readAddedKey: Reader<AddedKey> = (json) => {
   const klass = string(answer?.['class']);
   if (keyref === undefined || klass === undefined) return undefined;
   const status = string(answer?.['status']);
-  const pasteId = string(answer?.['paste_task_id']);
   if (status !== undefined) return { kind: 'made', keyref, class: klass, status };
   if (string(answer?.['approval_id']) !== undefined) return { kind: 'approve', keyref, class: klass };
-  return pasteId === undefined || !/^apr_[A-Za-z0-9_-]{16}$/.test(pasteId) ? undefined : { kind: 'paste', keyref, class: klass, pasteId };
+  return string(answer?.['paste_task_id']) === undefined ? undefined : { kind: 'paste', keyref, class: klass };
 };
 
 export const readProposed: Reader<{ readonly approvalId: string }> = (json) => {

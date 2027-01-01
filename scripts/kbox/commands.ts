@@ -1,5 +1,4 @@
 // The verbs that are one call: status, add-key, propose (grant included).
-import { pagesOrigin } from '../../src/pure/box-origins.ts';
 import type { Action } from '../../src/pure/actions.ts';
 import { titleOf } from '../../src/pure/words.ts';
 import type { AddedKey } from './answers.ts';
@@ -36,8 +35,8 @@ export async function status(deps: Deps, box: Box, json: boolean): Promise<numbe
   return 0;
 }
 
-/** What the owner does next. A paste has no link in the phone app, so its page's address is given. */
-function nextOf(key: AddedKey, origin: string): string {
+/** What the owner does next. */
+function nextOf(key: AddedKey): string {
   const name = `${clean(key.keyref)} (${clean(key.class)})`;
   switch (key.kind) {
     case 'made':
@@ -45,19 +44,17 @@ function nextOf(key: AddedKey, origin: string): string {
     case 'approve':
       return `${name} waits for you: open the Key box app on the phone and approve it.`;
     case 'paste':
-      return `${name} waits for you: on the phone, open the Key box app, then open ${pagesOrigin(new URL(origin).hostname)}/paste.html#${key.pasteId} and paste the key there.`;
+      return `${name} waits for you. Open the Key box app on your phone: it waits there to be pasted.`;
   }
 }
 
-export async function addKey(deps: Deps, box: Box, origin: string, body: object & { readonly label?: string }): Promise<number> {
+export async function addKey(deps: Deps, box: Box, body: object): Promise<number> {
   const reply = await box.addKey(body);
   if (reply.kind !== 'ok') {
     deps.err(failureLine(reply));
     return exitOf(reply, true);
   }
-  deps.out(nextOf(reply.value, origin));
-  // The box grants the machine itself for a key it makes; a pasted key gets no grant from the request.
-  if (reply.value.kind === 'paste' && body.label !== undefined) deps.out(`After pasting, let ${body.label} use it: kbox grant ${clean(reply.value.keyref)} ${body.label}`);
+  deps.out(nextOf(reply.value));
   return 0;
 }
 
