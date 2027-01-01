@@ -322,8 +322,9 @@ outside the repo.
   found, each fixed test first: tailscaled ended at once without `PORT`; a firewall that failed to load went unnoticed; kb-install could
   not start before core's staging folder existed; a login prompt stood on tty1 until the first restart; the install limits were too tight;
   one of three time servers hardly answers and IPv6 stalled another (now System76, IPv4 only); Ubuntu's console font cannot draw half
-  blocks, so no phone could read either code; `ready` spoke before core and the relay had their sockets; and the relay had no `/healthz`,
-  so EVERY update was rolled back (`test/health-real-processes.test.ts` now asks both real programs; stand-ins had answered for them).
+  blocks, so no phone could read either code; `ready` spoke before core and the relay had their sockets; the relay had no `/healthz`,
+  so EVERY update was rolled back (`test/health-real-processes.test.ts` now asks both real programs; stand-ins had answered for them); and a
+  phone whose setup answer got lost locked itself out at the second press (`test/register-page.test.ts`).
   Authorised S-795 edits, each a commit of its own: `test/bootstrap-pi.test.ts`, `test/bootstrap-text.test.ts`,
   `test/deploy-units.test.ts`, `test/kb-bench.test.ts`, `test/kb-join.test.ts`, `test/install-time-gate.test.ts` (new numbers and names).
 

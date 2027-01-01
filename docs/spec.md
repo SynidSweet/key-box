@@ -975,6 +975,10 @@ The app's front page, after Open, shows each pending paste task (`GET /app/paste
 
 The front page reads both lists. When the paste list fails, the approvals are still shown, and then the failure is said: one of them may be the update that repairs the box. When the approvals fail, that failure is said and nothing is shown.
 
+**`KBOX-49` and `KBOX-20`, a registration whose answer is lost.**
+
+The box asks root before it takes a phone, which lasts some ten seconds and at most 155. A phone that changes its network in that time loses the answer, and the page said "Failed to fetch". A second press made new keys, which replaced the ones the box had just accepted: the owner was locked out, and only recovery helped (seen in the emulated machine). Now a lost answer is remembered by the page. The next press first proves the keys the phone holds (`/app/view`). If the box knows them, the phone is set up. If it refuses them, the page says so and makes no new keys until 160 s have passed since the answer was lost; then it registers anew. Every page says "No answer from the box..." where the browser's own words stood.
+
 **`KBOX-65`, the time servers, over IPv4.**
 
 The third time server is System76's `oregon.time.system76.com` in place of PTB's: measured from the owner's home, PTB's four servers answered about one poll in four, and Cloudflare, Netnod and System76 every one. Still three operators, two of which must agree. chrony asks over IPv4 only (`deploy/chrony.defaults`, copied to `/etc/default/chrony`): the home names IPv6 addresses and has no way out over IPv6, and the NTS handshake waited on them. In the emulated machine the time settled within ten seconds, where it had not in six minutes.
@@ -1036,6 +1040,7 @@ One dropped connection during the setup cost a whole card. apt tries each downlo
 - `KBOX-44`: "**Amended in revision 11:** the settings file of tailscaled also sets its port and flags. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-44`."
 - `KBOX-45`: "**Amended in revision 11:** core's staging directory is made at boot too. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-45`."
 - `KBOX-67`: "**Amended in revision 11:** downloads during the setup are tried again. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-67`."
+- `KBOX-49`: "**Amended in revision 11:** a lost answer never costs the accepted keys. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-49`."
 - `KBOX-64`: "**Amended in revision 11:** ready waits a bounded time for core and the relay. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-64`."
 - `KBOX-65`: "**Amended in revision 11:** the third time server is System76's, and chrony asks over IPv4 only; the bootstrap proves that the firewall loaded before it goes on; later system updates keep the box's settings files. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-65`."
 - `KBOX-66`: "**Amended in revision 11:** the console gets a font that can draw the codes; the prompts already running are stopped, and `serial-getty@ttyAMA0` is masked too. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-66`."
@@ -1287,7 +1292,7 @@ registered `/setup` answers 404. Completing setup relays the code with the appro
 one COSE public-key map at registration: a decoder for exactly EC2 P-256 ES256 (small-integer keys; integer and byte-string values) that refuses anything
 else. Test (`test/setup.test.ts`): core cannot read the setup code hash (file mode); `setup` is refused by root once `trust.json` exists, even when core says the code is valid; the code never appears in core's journal or database (canary); wrong code refused and the code stays valid; a second setup refused after the first completes; the code never appears in
 captured stdout or the journal; a COSE map with an unknown key type, an extra member, a floating-point value or trailing bytes is refused; setup without a
-device-key registration refuses to complete; setup calls the fake `TrustPort` with the domain and the approver's public keys and does not complete on a refused answer; the phrase is stored in `private.db` only.
+device-key registration refuses to complete; setup calls the fake `TrustPort` with the domain and the approver's public keys and does not complete on a refused answer; the phrase is stored in `private.db` only. **Amended in revision 11:** a lost answer never costs the accepted keys. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-49`.
 
 **Amended in revision 5:** the setup code is shown on tty1 after "ready", a reboot before setup makes a fresh one, and setup pins the Tailscale host. See "Revision 5 (Raspberry Pi and Tailscale)", Amendments.
 

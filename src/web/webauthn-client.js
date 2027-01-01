@@ -188,31 +188,45 @@ export async function prove(nonce, challenge) {
 
 // --- the box ------------------------------------------------------------------------------------------------------
 
+/** No answer came back: whether the box got the request is not known. */
+export class NoAnswer extends Error {
+  /** @param {unknown} cause */
+  constructor(cause) {
+    super('No answer from the box. Check that Tailscale is on, then look again before you repeat it: the box may have taken what you sent.', { cause });
+    this.name = 'NoAnswer';
+  }
+}
+
+/** @param {unknown} cause @returns {never} */
+const noAnswer = (cause) => {
+  throw new NoAnswer(cause);
+};
+
 /**
- * One JSON call to the box. Resolves to the answer's JSON body, or rejects with the box's error code.
+ * One JSON call to the box. Resolves to the answer's JSON body, or rejects with the box's error code, or with `NoAnswer`.
  * @param {string} path @param {unknown} [body] @returns {Promise<unknown>}
  */
 export async function call(path, body) {
-  return answerOf(await fetch(path, body === undefined ? { credentials: 'same-origin' } : { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+  return answerOf(await fetch(path, body === undefined ? { credentials: 'same-origin' } : { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(noAnswer));
 }
 
 /** A POST with no body (a route that takes none, such as asking for a registration code). @param {string} path @returns {Promise<unknown>} */
 export async function post(path) {
-  return answerOf(await fetch(path, { method: 'POST', credentials: 'same-origin' }));
+  return answerOf(await fetch(path, { method: 'POST', credentials: 'same-origin' }).catch(noAnswer));
 }
 
 /**
- * The answer's JSON body, or the box's error as a rejection: the Error carries the box's message, and, when the answer names one, the
- * refusal's code (`error.detail.code`) as its `code`, for a page that has words for it.
+ * The answer's JSON body, or the box's error as a rejection: the Error carries the box's message, the answer's `status` and, when the answer
+ * names one, the refusal's code (`error.detail.code`) as its `code`, for a page that has words for it. A body cut short is no answer.
  * @param {Response} reply @returns {Promise<unknown>}
  */
 async function answerOf(reply) {
-  const json = /** @type {unknown} */ (await reply.json());
+  const json = /** @type {unknown} */ (await reply.json().catch(noAnswer));
   if (reply.ok) return json;
   const error = /** @type {{ error?: { message?: unknown, detail?: { code?: unknown } } }} */ (typeof json === 'object' && json !== null ? json : {}).error;
   const failure = new Error(typeof error?.message === 'string' ? error.message : `The box answered ${reply.status}.`);
   const code = error?.detail?.code;
-  throw typeof code === 'string' ? Object.assign(failure, { code }) : failure;
+  throw Object.assign(failure, { status: reply.status }, typeof code === 'string' ? { code } : {});
 }
 
 /** A fresh single-use nonce for a view, a signed operation or a registration. @param {'view' | 'op' | 'register'} purpose */

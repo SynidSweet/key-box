@@ -31,34 +31,67 @@ export async function browserPhone(domain: string, out: string): Promise<OwnersP
   const pages = `https://${domain}:8443`;
   const browser = await launchChromium(domain, 8443);
   const phone = await Phone.open(browser.cdp, out);
+  const says = (words: string): string => `document.querySelector('#status').textContent.includes(${JSON.stringify(words)})`;
+  // On a host where containers come and go the browser drops its open connections now and then ("network changed"), as a phone does that
+  // leaves the Wi-Fi. The page then says what to do, and this does it, as the owner would.
+  const BROKEN = `/No answer from the box|answer was lost|not know this phone yet/.test(document.querySelector('#status').textContent)`;
+  const TRIES = 5;
+  const again = async (tries: number, what: string, pauseMs: number): Promise<void> => {
+    console.log(`       the phone, ${what}: ${String(await phone.text('#status'))}`);
+    if (tries >= TRIES) throw new Error(`${what}: the connection broke ${TRIES} times`);
+    await new Promise((resolve) => setTimeout(resolve, pauseMs));
+  };
   const open = async (): Promise<void> => {
-    await phone.goto(`${pages}/`);
-    await phone.tap('#open');
-    await phone.waitFor("!document.querySelector('#tools').hidden", 'the open app');
+    const opened = "!document.querySelector('#tools').hidden";
+    for (let tries = 1; ; tries += 1) {
+      await phone.goto(`${pages}/`);
+      if ((await phone.eval("document.querySelector('#open') !== null")) === true) {
+        await phone.tap('#open');
+        await phone.waitFor(`${opened} || ${BROKEN}`, 'the open app');
+        if ((await phone.eval(opened)) === true) return;
+      }
+      await again(tries, 'opening the app', 3_000);
+    }
   };
   return {
     async setUp(words, phrase) {
+      const done = says('approves for the box');
       await phone.goto(`${pages}/setup`);
       await phone.fill('#code', words);
       await phone.fill('#phrase', phrase);
       await phone.shot('setup-filled');
-      await phone.tap('#go');
-      await phone.waitFor("document.querySelector('#status').textContent.includes('approves for the box')", 'the setup answer');
+      for (let tries = 1; ; tries += 1) {
+        await phone.tap('#go');
+        await phone.waitFor(`${done} || ${BROKEN}`, 'the setup answer');
+        if ((await phone.eval(done)) === true) break;
+        await again(tries, 'setting up', 30_000);
+      }
       await phone.shot('setup-done');
     },
     async openWindow(label) {
-      await open();
-      await phone.fill('#label', label);
-      await phone.tap('#window');
-      await phone.waitFor("document.querySelector('#status').textContent.includes('may enrol')", 'the enrol window');
+      for (let tries = 1; ; tries += 1) {
+        await open();
+        await phone.fill('#label', label);
+        await phone.tap('#window');
+        await phone.waitFor(`${says('may enrol')} || ${BROKEN}`, 'the enrol window');
+        if ((await phone.eval(says('may enrol'))) === true) break;
+        await again(tries, 'opening the window', 3_000);
+      }
       await phone.shot('enrol-window');
     },
     async approve(title, name) {
+      const card = `[...document.querySelectorAll('#queue h2')].some((h) => h.textContent.includes(${JSON.stringify(title)}))`;
       await open();
-      await phone.waitFor(`[...document.querySelectorAll('#queue h2')].some((h) => h.textContent.includes(${JSON.stringify(title)}))`, `a card "${title}"`);
+      await phone.waitFor(card, `a card "${title}"`);
       await phone.shot(`${name}-card`);
-      await phone.tapCardButton(title, 'Approve');
-      await phone.waitFor("document.querySelector('#status').textContent.startsWith('Approved.')", 'the approval');
+      for (let tries = 1; ; tries += 1) {
+        await phone.tapCardButton(title, 'Approve');
+        await phone.waitFor(`${says('Approved.')} || ${BROKEN}`, 'the approval');
+        if ((await phone.eval(says('Approved.'))) === true) break;
+        await again(tries, 'approving', 3_000);
+        await open();
+        if ((await phone.eval(card)) !== true) break; // the box had taken it
+      }
       await phone.shot(`${name}-approved`);
     },
     async phrase() {
