@@ -1,18 +1,19 @@
 // vm-rehearsal: the evening at the Pi, played against the emulated machine of rehearse.sh once it shows the Tailscale code: the stand-in
 // takes over, the owner's phone (a real Chromium with a virtual passkey) sets the box up from the words on its screen, this machine gets its
 // control pass through `kbox`, a real update is approved and installed, a broken one is approved and rolled back, and the box restarts.
-// Run on the docker host: node scripts/vm-rehearsal/walk.ts <dir of rehearse.sh> <bare repository> <good update commit> <drill commit> <out>
-// It prints one line for each step seen, and exits non-zero at the first that did not happen.
+// Run on the docker host: node scripts/vm-rehearsal/walk.ts <dir of rehearse.sh> <bare repository> <good update commit> <drill commit> <out> [--soft]
+// With --soft the phone is software without a browser. It prints one line for each step seen, and exits non-zero at the first that did not happen.
 import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { launchChromium } from '../../test/browser/cdp.ts';
-import { Phone } from '../../test/browser/phone-run.ts';
+import { browserPhone, softPhone } from './phones.ts';
+import type { OwnersPhone } from './phones.ts';
 
 const LABEL = 'rehearsal-control';
 const PHRASE = 'blue kettle';
-const [dirArg, repoArg, good, drill, outArg] = process.argv.slice(2);
+const soft = process.argv.includes('--soft');
+const [dirArg, repoArg, good, drill, outArg] = process.argv.slice(2).filter((a) => a !== '--soft');
 if (dirArg === undefined || repoArg === undefined || good === undefined || drill === undefined || outArg === undefined) {
   throw new Error('usage: walk.ts <rehearsal dir> <bare repository> <good commit> <drill commit> <out dir>');
 }
@@ -21,7 +22,6 @@ const repo = resolve(repoArg);
 const out = resolve(outArg);
 const tree = resolve(import.meta.dirname, '../..');
 const domain = readFileSync(join(dir, 'domain'), 'utf8').trim();
-const pages = `https://${domain}:8443`;
 
 const nap = (ms: number): Promise<void> => new Promise((done) => void setTimeout(done, ms));
 const started = Date.now();
@@ -77,18 +77,7 @@ async function kboxDone(expected: number, ...args: string[]): Promise<string> {
 const release = (): string => guest('basename "$(readlink -f /opt/keybox/current)"').trim();
 const isReady = (): true | undefined => (screen().includes('Key box ready.') && guest('systemctl is-active kb-ready.service').trim() === 'active' ? true : undefined);
 
-/** The phone opens the app, finds the card and approves it. */
-async function approve(phone: Phone, heading: string, name: string): Promise<void> {
-  await phone.goto(`${pages}/`);
-  await phone.tap('#open');
-  await phone.waitFor(`[...document.querySelectorAll('#queue h2')].some((h) => h.textContent.includes(${JSON.stringify(heading)}))`, `a card "${heading}"`);
-  await phone.shot(`${name}-card`);
-  await phone.tapCardButton(heading, 'Approve');
-  await phone.waitFor("document.querySelector('#status').textContent.startsWith('Approved.')", 'the approval');
-  await phone.shot(`${name}-approved`);
-}
-
-async function walk(phone: Phone): Promise<void> {
+async function walk(phone: OwnersPhone): Promise<void> {
   const first = readFileSync(join(dir, 'hash'), 'utf8').trim();
   // Started again on a machine where the stand-in already runs, the walk goes on from "ready".
   if (guest('systemctl is-active kbh-tailscaled.service || true').trim() !== 'active') {
@@ -104,30 +93,19 @@ async function walk(phone: Phone): Promise<void> {
   seen('the twelve words and the second square code');
   if (release() !== first) throw new Error('the running release is not the one that was installed');
 
-  await phone.goto(`${pages}/setup`);
-  await phone.fill('#code', words);
-  await phone.fill('#phrase', PHRASE);
-  await phone.shot('setup-filled');
-  await phone.tap('#go');
-  await phone.waitFor("document.querySelector('#status').textContent.includes('approves for the box')", 'the setup answer');
-  await phone.shot('setup-done');
+  await phone.setUp(words, PHRASE);
   seen('the phone set the box up with its passkey on port 8443');
 
   const connecting = kbox('connect', '--box', `https://${domain}:9443`, '--label', LABEL);
-  await phone.goto(`${pages}/`);
-  await phone.tap('#open');
-  await phone.waitFor("!document.querySelector('#tools').hidden", 'the tools');
-  await phone.fill('#label', LABEL);
-  await phone.tap('#window');
-  await phone.waitFor("document.querySelector('#status').textContent.includes('may enrol')", 'the enrol window');
-  await phone.shot('enrol-window');
+  await until('kbox waits for the phone', 2, () => (/Waiting/.test(connecting.text) ? true : undefined));
+  await phone.openWindow(LABEL);
   if ((await connecting.ended) !== 0) throw new Error('kbox connect failed');
   await kboxDone(0, 'status');
   seen('this machine has its control pass and reads the box');
 
   const installing = kbox('update', good ?? '', '--repo', '/repo', '--wait');
   await until('the update waits for approval', 15, () => (/Install key box version/.test(installing.text) ? true : undefined));
-  await approve(phone, 'Install key box version', 'update');
+  await phone.approve('Install key box version', 'update');
   if ((await installing.ended) !== 0) throw new Error('the good update was not installed');
   const second = release();
   if (second === first) throw new Error('kbox says installed, but the release is the old one');
@@ -135,7 +113,7 @@ async function walk(phone: Phone): Promise<void> {
 
   const breaking = kbox('update', drill ?? '', '--repo', '/repo', '--wait');
   await until('the broken update waits for approval', 15, () => (/Install key box version/.test(breaking.text) ? true : undefined));
-  await approve(phone, 'Install key box version', 'broken-update');
+  await phone.approve('Install key box version', 'broken-update');
   if ((await breaking.ended) !== 1 || !/back/i.test(breaking.text)) throw new Error('the broken update did not end as rolled back');
   if (release() !== second) throw new Error('after the rollback the box is not on the earlier release');
   await kboxDone(0, 'status');
@@ -146,26 +124,21 @@ async function walk(phone: Phone): Promise<void> {
   await until('the box ready after a power cut', 20, isReady);
   await kboxDone(0, 'status');
   if (release() !== second) throw new Error('after the restart another release runs');
-  await phone.goto(`${pages}/`);
-  await phone.tap('#open');
-  await phone.waitFor("document.querySelector('#phrase').textContent.includes('Your phrase')", 'the phrase after the restart');
+  if (!(await phone.phrase()).includes(PHRASE)) throw new Error('after the restart the phone is not known');
   picture('screen-after-restart');
   seen('the box came back from a power cut with its phone, its pass and its release');
 }
 
 mkdirSync(out, { recursive: true });
 mkdirSync(join(out, 'kbox'), { recursive: true, mode: 0o700 });
-const browser = await launchChromium(domain, 8443);
-const phone = await Phone.open(browser.cdp, out);
+const phone = soft ? softPhone(domain, join(dir, 'seed/ca.crt')) : await browserPhone(domain, out);
 try {
   await walk(phone);
   console.log('ALL SEEN');
 } catch (error) {
-  await phone.shot('where-it-stopped').catch(() => console.log('no picture of where it stopped'));
   console.log(`STOPPED: ${error instanceof Error ? error.message : String(error)}`);
-  console.log(`the phone's trouble: ${JSON.stringify(phone.trouble).slice(0, 1500)}`);
+  console.log(`the phone's trouble: ${await phone.trouble().catch(() => 'not known')}`);
   process.exitCode = 1;
 } finally {
-  browser.cdp.close();
-  await browser.stop();
+  await phone.close();
 }
