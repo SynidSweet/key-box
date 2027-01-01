@@ -217,6 +217,9 @@ outside the repo.
      matches only a plain string literal; `test/install-steady-clock.test.ts` test 6 cannot see a wall read made before the clock
      step (`installer.ts` `runDeadline`, the first restart bound; equivalent on the box, whose steady clock starts at the wall time)
      and test 7 pins source text.
+   - Found by the review of revision 11, not fixed: a pasted key whose check does not say `works` has already got its machine's grant
+     (`src/shell/paste.ts` `putGrant` before the check's refusal; `rotation.ts` does the same on the approval path), while the log says
+     the action failed. The owner has seen the machine's name on the phone, so no use is hidden; the order should still be turned round.
    - Low priority, for a later spec revision: the power-generator relay asks (that repo's `docs/planning/ai-relay-spec.md`, "What the
      key box is asked for"). The relays federate for Claude, OpenAI and Gemini; the box supplies only ElevenLabs keys into Secret
      Manager.

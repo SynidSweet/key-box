@@ -164,6 +164,7 @@ test('KBOX-48 the download, H check and install lines are byte-identical to rele
     '. /root/keybox-release.env',
     'cd /root && umask 022',
     `curl --proto '=https' -fsSLo src.tar.gz "https://codeload.github.com/\${KB_REPO}/tar.gz/\${KB_COMMIT}"`,
+    // As of the spec's revision 11 (KBOX-48) the two version lines name Node 24.24.0 and Caddy 2.11.9; the rest is release 1's.
     `curl --proto '=https' -fsSLo node.tar.gz "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.gz"`,
     `curl --proto '=https' -fsSLo caddy.tar.gz "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_arm64.tar.gz"`,
     `printf '%s  node.tar.gz\\n%s  caddy.tar.gz\\n' "$NODE_ARCHIVE_SHA256" "$CADDY_ARCHIVE_SHA256" | sha256sum -c`,

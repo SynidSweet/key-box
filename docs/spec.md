@@ -971,6 +971,10 @@ The page of an `add_key` that carries a `label`, on both pages alike, says: "The
 
 The app's front page, after Open, shows each pending paste task (`GET /app/pastes`) as a card with the task's title and a button "Paste it" that leads to the task's paste page, beside the approvals. It says "Nothing waits." only when neither an approval nor a paste task waits. The box still sends no link to a task.
 
+**`KBOX-8` and `KBOX-12`, approvals do not wait for the paste list.**
+
+The front page reads both lists. When the paste list fails, the approvals are still shown, and then the failure is said: one of them may be the update that repairs the box. When the approvals fail, that failure is said and nothing is shown.
+
 **`KBOX-65`, the time servers, over IPv4.**
 
 The third time server is System76's `oregon.time.system76.com` in place of PTB's: measured from the owner's home, PTB's four servers answered about one poll in four, and Cloudflare, Netnod and System76 every one. Still three operators, two of which must agree. chrony asks over IPv4 only (`deploy/chrony.defaults`, copied to `/etc/default/chrony`): the home names IPv6 addresses and has no way out over IPv6, and the NTS handshake waited on them. In the emulated machine the time settled within ten seconds, where it had not in six minutes.
@@ -1003,6 +1007,14 @@ A run has 290 s (was 110), its copy at most 150 s (was 60), a restart 30 s (was 
 
 `deploy/tailscaled.defaults` replaces the package's `/etc/default/tailscaled`, whose unit runs `tailscaled --port=${PORT} $FLAGS`. The file held only `TS_PERMIT_CERT_UID`, so `PORT` was empty, tailscaled ended at once and the setup stopped at "network" (seen in the emulated machine). It now also sets `PORT="41641"`, the port the firewall lets out, and `FLAGS=""`.
 
+**`KBOX-48`, the pinned Node and Caddy.**
+
+The bootstrap and `runtime.lock` pin Node 24.24.0 and Caddy 2.11.9 in place of 24.11.1 and 2.10.2, whose published security holes the later versions close. Signatures and checksums were checked against the projects' own files on 2027-01-01. The download, check and install lines are otherwise unchanged.
+
+**`KBOX-65`, later system updates keep the box's settings files.**
+
+`50keybox-lock` also gives dpkg `--force-confdef` and `--force-confold`: where a package brings a new version of a settings file the box has replaced (chrony, tailscaled, the console), ours stays and the update goes on. Without it unattended-upgrades passes over such a package, security updates included, and nobody can log in to answer.
+
 **`KBOX-67`, downloads are tried again.**
 
 One dropped connection during the setup cost a whole card. apt tries each download again up to five times (`Acquire::Retries "5"`), and curl five times with 10 s between (`/root/.curlrc`), also after an error it would otherwise take as final. What is downloaded is checked as before: a signature or a checksum decides, never the number of tries.
@@ -1020,11 +1032,12 @@ One dropped connection during the setup cost a whole card. apt tries each downlo
 - `KBOX-12`: "**Amended in revision 11:** the app's front page lists the paste tasks. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-12`."
 - `KBOX-34`: "**Amended in revision 11:** `POST /api/keys` takes `mark_admin`, and `label` grants on every path. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-34`."
 - `KBOX-6`, `KBOX-67`: "**Amended in revision 11:** the relay answers the health check, and an install has longer time limits. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-6` and `KBOX-67`."
+- `KBOX-48`: "**Amended in revision 11:** the pinned Node and Caddy are 24.24.0 and 2.11.9. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-48`."
 - `KBOX-44`: "**Amended in revision 11:** the settings file of tailscaled also sets its port and flags. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-44`."
 - `KBOX-45`: "**Amended in revision 11:** core's staging directory is made at boot too. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-45`."
 - `KBOX-67`: "**Amended in revision 11:** downloads during the setup are tried again. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-67`."
 - `KBOX-64`: "**Amended in revision 11:** ready waits a bounded time for core and the relay. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-64`."
-- `KBOX-65`: "**Amended in revision 11:** the third time server is System76's, and chrony asks over IPv4 only; the bootstrap proves that the firewall loaded before it goes on. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-65`."
+- `KBOX-65`: "**Amended in revision 11:** the third time server is System76's, and chrony asks over IPv4 only; the bootstrap proves that the firewall loaded before it goes on; later system updates keep the box's settings files. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-65`."
 - `KBOX-66`: "**Amended in revision 11:** the console gets a font that can draw the codes; the prompts already running are stopped, and `serial-getty@ttyAMA0` is masked too. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-66`."
 - "Fixed words on the box's pages": "**Amended in revision 11:** the page of a marked `add_key` says it is kept as an admin key, and that of one with a `label` names the machine. See "Revision 11 (the control program and the admin mark)", Amendments, row "Fixed words on the box's pages"."
 
@@ -1472,7 +1485,7 @@ free name can be withdrawn and then setup is redone on a new name; if A1 capacit
 shape is not an option (no memory criterion in Oracle's idle rule). Test (`test/bootstrap-text.test.ts`, text check): the cloud-init names C and H and four
 pinned hashes, calls no network host other than the declared ones, and never contains a value; the checklist contains the Google-synced-authenticator sentence
 and does not contain "hardware key" as a requirement or "cloud sync off"; the recovery wording matches `KBOX-20`'s two cases; the three UNVERIFIED items of
-design §12 (deSEC authenticator app, TLS-ALPN-01 for a `dedyn.io` name, DNSSEC) are marked UNVERIFIED in the checklist.
+design §12 (deSEC authenticator app, TLS-ALPN-01 for a `dedyn.io` name, DNSSEC) are marked UNVERIFIED in the checklist. **Amended in revision 11:** the pinned Node and Caddy are 24.24.0 and 2.11.9. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-48`.
 
 **Amended in revision 5:** the bootstrap, checklist and runbooks are the Raspberry Pi ones (`KBOX-67`); the iptables part is retired. See "Revision 5 (Raspberry Pi and Tailscale)", Amendments and Retired.
 

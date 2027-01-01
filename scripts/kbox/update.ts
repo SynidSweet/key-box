@@ -9,6 +9,8 @@ import { archive } from './git.ts';
 import { clean, exitOf, failureLine } from './words.ts';
 
 const RETRY_MS = 2_000;
+/** The longest silence that can still be an install: 5 minutes of it at most, a start of the box, and room. */
+const AWAY_MS = 20 * 60_000;
 
 interface Verdict {
   readonly exit: 0 | 1;
@@ -40,20 +42,25 @@ const passing = (failure: Failure): boolean => failure.kind !== 'refused' || fai
 async function follow(deps: Deps, box: Box, approvalId: string, from: { readonly cursor: number; readonly epoch: string }): Promise<number> {
   let { cursor } = from;
   let opened = 0;
-  let away = false;
+  let awaySince: number | undefined;
   for (;;) {
+    const asked = deps.now();
     const reply = await box.events(cursor, from.epoch);
     if (reply.kind !== 'ok') {
       if (!passing(reply)) {
         deps.err(`The update was sent, but it cannot be followed any more. ${failureLine(reply)}`);
         return 3;
       }
-      if (!away) deps.err('The box does not answer (it restarts during an install); asking again...');
-      away = true;
+      if (awaySince === undefined) deps.err('The box does not answer (it restarts during an install); asking again...');
+      awaySince ??= asked;
+      if (deps.now() - awaySince >= AWAY_MS) {
+        deps.err('The box has not answered for 20 minutes, longer than an install takes. How the update ended is not known: look at the box\'s screen, and run `kbox status` when it answers.');
+        return 3;
+      }
       await deps.sleep(RETRY_MS);
       continue;
     }
-    away = false;
+    awaySince = undefined;
     for (const event of reply.value.events) {
       if (event.kind === 'other' || event.approvalId !== approvalId) continue;
       if (event.kind === 'opened') opened += 1;

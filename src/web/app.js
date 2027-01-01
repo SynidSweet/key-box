@@ -106,12 +106,16 @@ function card(item) {
   return box;
 }
 
-/** Shows what waits. `outcome` is what the owner just did; it stays on the page beside what is left. @param {string} [outcome] */
+/**
+ * Shows what waits. `outcome` is what the owner just did; it stays on the page beside what is left. Approvals are shown even when the paste
+ * list fails, whose failure is then said: one of them may be the update that repairs the box. @param {string} [outcome]
+ */
 async function openQueue(outcome) {
-  const [queue, waiting] = await Promise.all([call('/app/queue'), call('/app/pastes')]);
-  const answer = /** @type {{ phrase?: unknown, approvals?: unknown }} */ (queue);
+  const [queue, waiting] = await Promise.allSettled([call('/app/queue'), call('/app/pastes')]);
+  if (queue.status === 'rejected') throw queue.reason;
+  const answer = /** @type {{ phrase?: unknown, approvals?: unknown }} */ (queue.value);
   const items = Array.isArray(answer.approvals) ? answer.approvals.filter(isItem) : [];
-  const { pastes } = /** @type {{ pastes?: unknown }} */ (waiting);
+  const { pastes } = /** @type {{ pastes?: unknown }} */ (waiting.status === 'fulfilled' ? waiting.value : {});
   const tasks = Array.isArray(pastes) ? pastes.filter(isPasteTask) : [];
   const count = items.length + tasks.length;
   const phrase = byId('phrase');
@@ -119,6 +123,7 @@ async function openQueue(outcome) {
   phrase.hidden = typeof answer.phrase !== 'string';
   byId('queue').replaceChildren(...items.map(card), ...tasks.map(pasteCard));
   byId('tools').hidden = false;
+  if (waiting.status === 'rejected') throw waiting.reason;
   if (outcome === undefined) {
     if (count === 0) notifier.say('Nothing waits.');
   } else {

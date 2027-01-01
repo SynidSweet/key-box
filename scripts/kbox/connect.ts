@@ -17,6 +17,14 @@ function discard(deps: Deps, place: PassPlace): void {
   if (!removed.ok) deps.err(`${removed.why}; remove it yourself.`);
 }
 
+/** Sets the key list of the box before aside and says where it is; false when it could not be moved. */
+function keptEarlier(deps: Deps, place: PassPlace): boolean {
+  const earlier = keepEarlier(place.dir, deps.now());
+  if (!earlier.ok) deps.err(`${earlier.why}. It lists the keys of the box before: move it yourself before you run \`kbox status\`.`);
+  else if (earlier.path !== undefined) deps.out(`The key list of the box before is kept in ${earlier.path}.`);
+  return earlier.ok;
+}
+
 export async function connect(deps: Deps, origin: string, named: string | undefined): Promise<number> {
   const place = passPlace(deps.env);
   const held = loadPass(place);
@@ -41,16 +49,12 @@ export async function connect(deps: Deps, origin: string, named: string | undefi
       const reply = await box.enrol(hashToken(token), label);
       if (reply.kind === 'ok') {
         deps.out(`Connected as ${label}. The pass is in ${place.file}.`);
-        const earlier = keepEarlier(place.dir, deps.now());
-        if (!earlier.ok) {
-          deps.err(`${earlier.why}. It lists the keys of the box before: move it yourself before you run \`kbox status\`.`);
-          return 1;
-        }
-        if (earlier.path !== undefined) deps.out(`The key list of the box before is kept in ${earlier.path}.`);
-        return 0;
+        return keptEarlier(deps, place) ? 0 : 1;
       }
       if (reply.kind !== 'not_sent' && exitOf(reply, true) === 3) {
         deps.err(`${reply.kind === 'lost' ? `The answer was lost (${reply.why})` : 'The box failed inside'}; the box may have taken the pass. Run \`kbox status\`: if the box does not accept the pass, delete ${place.file} and connect again.`);
+        // The pass may be good, and `status` then writes a new list.
+        keptEarlier(deps, place);
         return 3;
       }
       const waiting = reply.kind === 'refused' && reply.detail === 'no_window';

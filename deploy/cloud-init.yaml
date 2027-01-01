@@ -31,11 +31,13 @@ write_files:
       CADDY_ARCHIVE_SHA256=5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165
       CADDY_SHA256=762d7763ed8e303d50bf11fb0274627266907ea8c170720d7d9a6fd0b9bf5c65
   # A first-boot apt-daily or unattended-upgrades may hold the dpkg lock: apt waits for it (cloud-init writes this before runcmd).
+  # And where the box has replaced a settings file, later updates keep ours without asking: there is nobody to ask.
   - path: /etc/apt/apt.conf.d/50keybox-lock
     permissions: '0644'
     content: |
       DPkg::Lock::Timeout "1800";
       Acquire::Retries "5";
+      Dpkg::Options { "--force-confdef"; "--force-confold"; };
   # A download that fails on the way is tried again, so a network hiccup does not cost a new card. What arrives is still checked below.
   - path: /root/.curlrc
     permissions: '0600'
