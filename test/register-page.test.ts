@@ -122,6 +122,14 @@ test('KBOX-20 the keys of a phone that approves are replaced only when the box h
   assert.equal(later.held(), passkey(4), 'the box had the last ones');
 });
 
+test('KBOX-49 one press too many after the phone is set up costs nothing: the box refuses it and the phone keeps its keys', async (t) => {
+  const replies: Reply[] = [ACCEPTED, refusal(404, 'There is nothing here.')];
+  const page = await openPage(t, '/setup', () => replies.shift() ?? 'lost');
+  assert.equal(await page.press(), DONE);
+  assert.equal(await page.press(), 'There is nothing here.');
+  assert.equal(page.held(), passkey(1));
+});
+
 test('KBOX-49 a phone whose clock is set back after a lost answer waits no longer than the box can take', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
   let answers = false;

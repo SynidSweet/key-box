@@ -7,12 +7,10 @@ Before=keybox.service
 
 [Service]
 Type=oneshot
-# A program that fails is started again: nobody can log in to do it. Exit 1 is its own decision to stop, whose words stay on the screen.
-Restart=on-failure
-RestartPreventExitStatus=1
+# After a crash (a signal or the time limit) it is started again: nobody can log in to do it. Not "direct": core (keybox.service) is ordered after this unit and
+# must not wait for the second try.
+Restart=on-abnormal
 RestartSec=5
-# What waits for this unit goes on waiting over a failure; otherwise the first one would leave the box dead until the next boot.
-RestartMode=direct
 User=root
 ExecStart=/opt/keybox/current/bin/node /opt/keybox/current/src/cli/kb-code.ts boot
 # The console device is UNVERIFIED on the A1 instance (KBOX-20, design section 12); its path is console_device in

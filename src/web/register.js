@@ -1,16 +1,23 @@
 // Registering this phone as an approver (KBOX-49, KBOX-20): the words, then a new passkey and device key proven over the
 // registration challenge, with a push subscription when the phone offers one.
-import { NoAnswer, byId, call, markRegistration, nonce, notifier, openRegistration, prove, pushSubscription, registerApprover, viewChallenge } from './webauthn-client.js';
+import { NoAnswer, adoptNext, byId, call, dropNext, markNext, nextApprover, nonce, notifier, prove, pushSubscription, registerApprover, viewChallenge } from './webauthn-client.js';
 
 /** The box asks root, which takes at most 155 s (`src/shell/trust-installer.ts`): after that a registration it has not taken, it never will. */
 const TAKEN_WITHIN_MS = 160_000;
 /** What the box takes as a phrase (`src/shell/approvers.ts`). */
 const PHRASE = /^[\x20-\x7e]{1,64}$/;
 
-/** Whether the box knows the keys this phone holds. Only its refusal of their proof is a no; no answer, or a box in trouble, is thrown on. */
-async function known() {
+const JOIN = '/recover/register';
+const LOST = 'The answer was lost on the way, and the box may have taken this phone. Check that Tailscale is on, wait half a minute, then press the button again: it asks the box first.';
+const JOIN_LOST = 'The answer was lost on the way. If the other phone shows a request, deny it: this phone could not show you the words to compare. Then start again with new words.';
+
+/**
+ * Whether the box knows these keys. Only its refusal of their proof is a no; no answer, or a box in trouble, is thrown on.
+ * @param {import('./webauthn-client.js').StoredApprover} keys
+ */
+async function known(keys) {
   const n = await nonce('view');
-  const proof = await prove(n, await viewChallenge(n));
+  const proof = await prove(n, await viewChallenge(n), keys);
   return call('/app/view', { proof }).then(
     () => true,
     (/** @type {unknown} */ error) => {
@@ -21,39 +28,37 @@ async function known() {
 }
 
 /**
- * Settles an earlier registration without a certain answer: the keys it sent are not to be replaced while the box may have them. Gives the words
- * to show when this press ends here, and undefined when the phone is to register anew. @param {string} path @param {string} done
+ * Settles an earlier registration without a certain answer. Gives the words to show when this press ends here, and undefined when the phone is to
+ * register anew. @param {string} path @param {string} done
  */
 async function settled(path, done) {
-  const open = await openRegistration();
-  if (open === undefined) return undefined;
-  if (await known()) {
-    await markRegistration(undefined);
-    return open.path === path ? done : 'This phone already approves for the box: the earlier try went through.';
+  const next = await nextApprover();
+  if (next?.open === undefined) return undefined;
+  if (await known(next)) {
+    await adoptNext();
+    return next.open.path === path && path !== JOIN ? done : 'This phone already approves for the box: the earlier try went through.';
   }
-  const left = Math.ceil((open.at + TAKEN_WITHIN_MS - Date.now()) / 1000);
-  if (left > 0) return `The box does not know this phone yet. Press the button again in ${left} second${left === 1 ? '' : 's'}.`;
-  await markRegistration(undefined);
-  return undefined;
+  const now = Date.now();
+  // The phone's clock was set back: the wait starts now, or it would never end.
+  const at = Math.min(next.open.at, now);
+  if (at !== next.open.at) await markNext({ path: next.open.path, at });
+  const left = Math.ceil((at + TAKEN_WITHIN_MS - now) / 1000);
+  return left > 0 ? `The box does not know this phone yet. Press the button again in ${left} second${left === 1 ? '' : 's'}.` : undefined;
 }
 
 /**
- * Sends a registration. Only an answer that says the box did not take it (4xx) or did settles it. A phone that joins (`/recover/register`) is held
- * as pending and known to nobody yet, so the box could not be asked about it later: its words say what to do.
- * @param {string} path @param {object} body @returns {Promise<unknown>}
+ * Sends a registration. The box's yes makes the new keys the phone's own, its refusal (4xx) drops them, and anything else leaves them open for the
+ * next press. @param {string} path @param {object} body @returns {Promise<unknown>}
  */
 async function send(path, body) {
-  if (path === '/recover/register') return call(path, body);
-  await markRegistration({ path, at: Date.now() });
-  try {
-    const answer = await call(path, body);
-    await markRegistration(undefined);
-    return answer;
-  } catch (error) {
-    if (error instanceof NoAnswer) throw new Error('The answer was lost on the way, and the box may have taken this phone. Check that Tailscale is on, wait half a minute, then press the button again: it asks the box first.', { cause: error });
-    if (error instanceof Error && 'status' in error && typeof error.status === 'number' && error.status < 500) await markRegistration(undefined);
+  await markNext({ path, at: Date.now() });
+  const answer = await call(path, body).catch(async (/** @type {unknown} */ error) => {
+    if (error instanceof NoAnswer) throw new Error(path === JOIN ? JOIN_LOST : LOST, { cause: error });
+    if (error instanceof Error && 'status' in error && typeof error.status === 'number' && error.status < 500) await dropNext();
     throw error;
-  }
+  });
+  await adoptNext();
+  return answer;
 }
 
 /**

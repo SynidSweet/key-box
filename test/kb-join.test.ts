@@ -697,13 +697,13 @@ test('KBOX-64 kb-join.service is a root oneshot on tty1 that waits for ever, nev
 });
 
 test('KBOX-64 a boot program that crashes is started again, and what waits for it goes on waiting: nobody can log in to do it, and one crash left the box dead until its plug was pulled', () => {
-  for (const name of ['kb-join.service', 'kb-ready.service', 'kb-code.service', 'kb-install.service']) {
-    const s = service(name);
-    // Every end but the program's own decision, which is exit 1 and whose words stay on the screen: `kb-join.ts` gives 2 for an error it did not expect.
-    assert.deepEqual([s.get('Type'), s.get('Restart'), s.get('RestartPreventExitStatus'), s.get('RestartSec')], [['oneshot'], ['on-failure'], ['1'], ['5']], name);
-    // Without it systemd fails every start job that waits for the program at its first crash, and the later success starts none of them (systemd 254 on).
-    assert.deepEqual(s.get('RestartMode'), ['direct'], name);
-  }
+  const restart = (name: string): unknown[] => ['Type', 'Restart', 'RestartPreventExitStatus', 'RestartMode', 'RestartSec'].map((key) => service(name).get(key)?.[0]);
+  // Every end but the program's own decision, which is exit 1 and whose words stay on the screen: `kb-join.ts` gives 2 for an error it did not
+  // expect. `direct`: without it systemd fails every start job that waits at the first failure, and the later success starts none of them (254 on).
+  for (const name of ['kb-join.service', 'kb-ready.service']) assert.deepEqual(restart(name), ['oneshot', 'on-failure', '1', 'direct', '5'], name);
+  // Only a signal or the time limit, and nothing waits for the second try: core is ordered after kb-code and kb-join after kb-install, and one
+  // that failed every time would hold them for ever.
+  for (const name of ['kb-code.service', 'kb-install.service']) assert.deepEqual(restart(name), ['oneshot', 'on-abnormal', undefined, undefined, '5'], name);
 });
 
 test('KBOX-64 kb-join.service is ordered after kb-install.service with no Wants or Requires on it, and requires the firewall', () => {

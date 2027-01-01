@@ -220,6 +220,7 @@ outside the repo.
    - Found by the review of revision 11, not fixed: a pasted key whose check does not say `works` has already got its machine's grant
      (`src/shell/paste.ts` `putGrant` before the check's refusal; `rotation.ts` does the same on the approval path), while the log says
      the action failed. The owner has seen the machine's name on the phone, so no use is hidden; the order should still be turned round.
+   - A second phone whose notification service the box does not know is not told that it gets no notices (`approvers.ts` `add`; the first is).
    - Low priority, for a later spec revision: the power-generator relay asks (that repo's `docs/planning/ai-relay-spec.md`, "What the
      key box is asked for"). The relays federate for Claude, OpenAI and Gemini; the box supplies only ElevenLabs keys into Secret
      Manager.
@@ -324,7 +325,8 @@ outside the repo.
   one of three time servers hardly answers and IPv6 stalled another (now System76, IPv4 only); Ubuntu's console font cannot draw half
   blocks, so no phone could read either code; `ready` spoke before core and the relay had their sockets; the relay had no `/healthz`,
   so EVERY update was rolled back (`test/health-real-processes.test.ts` now asks both real programs; stand-ins had answered for them); and a
-  phone whose setup answer got lost locked itself out at the second press (`test/register-page.test.ts`).
+  second press of "Set up this phone", after a lost answer or after success, replaced the accepted keys and locked the phone out: new keys now
+  take the place of the phone's own only when the box has them (`test/register-page.test.ts`).
   And one crash of `kb-join` at a boot left the box dead until its plug was pulled: the four boot programs now start again after a crash.
   Authorised S-795 edits, each a commit of its own: `test/bootstrap-pi.test.ts`, `test/bootstrap-text.test.ts`,
   `test/deploy-units.test.ts`, `test/kb-bench.test.ts`, `test/kb-join.test.ts`, `test/install-time-gate.test.ts` (new numbers and names).

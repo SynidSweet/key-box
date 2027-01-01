@@ -117,33 +117,50 @@ function withDb(use) {
   });
 }
 
-/** The approver this phone holds, or undefined when it holds none (a new install, cleared data). @returns {Promise<StoredApprover | undefined>} */
-export async function storedApprover() {
-  const value = await withDb((db) => db.transaction('approver', 'readonly').objectStore('approver').get('me'));
-  if (typeof value !== 'object' || value === null) return undefined;
-  const { credentialId, deviceKey } = /** @type {{ credentialId?: unknown, deviceKey?: unknown }} */ (value);
-  if (typeof credentialId !== 'string' || !(deviceKey instanceof CryptoKey)) return undefined;
-  return { credentialId, deviceKey };
-}
-
 /** @typedef {{ path: string, at: number }} OpenRegistration */
 
 /**
- * The registration this phone has sent and has no certain answer to. It is kept beside the keys it sent, so a reload does not forget that the
- * box may have them. @returns {Promise<OpenRegistration | undefined>}
+ * The two records of the phone's storage: `me`, the approver it is, and `next`, the keys a registration has made, which take the place of `me`
+ * only when the box has them. `open` on `next` says that they were sent and have no certain answer yet; a reload does not forget it.
+ * @param {'me' | 'next'} which @returns {Promise<(StoredApprover & { open?: OpenRegistration }) | undefined>}
  */
-export async function openRegistration() {
-  const value = await withDb((db) => db.transaction('approver', 'readonly').objectStore('approver').get('me'));
-  const open = typeof value === 'object' && value !== null && 'open' in value ? value.open : undefined;
-  if (typeof open !== 'object' || open === null || !('path' in open) || !('at' in open)) return undefined;
-  return typeof open.path === 'string' && typeof open.at === 'number' ? { path: open.path, at: open.at } : undefined;
+async function recordOf(which) {
+  const value = await withDb((db) => db.transaction('approver', 'readonly').objectStore('approver').get(which));
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { credentialId, deviceKey, open } = /** @type {{ credentialId?: unknown, deviceKey?: unknown, open?: { path?: unknown, at?: unknown } | null }} */ (value);
+  if (typeof credentialId !== 'string' || !(deviceKey instanceof CryptoKey)) return undefined;
+  const held = { credentialId, deviceKey };
+  return typeof open?.path === 'string' && typeof open.at === 'number' ? { ...held, open: { path: open.path, at: open.at } } : held;
 }
 
-/** Marks the keys this phone holds as sent and unanswered, or, with undefined, as settled. @param {OpenRegistration | undefined} open */
-export async function markRegistration(open) {
-  const me = await storedApprover();
-  if (me !== undefined) await withDb((db) => db.transaction('approver', 'readwrite').objectStore('approver').put({ ...me, ...(open === undefined ? {} : { open }) }, 'me'));
+/** @param {'me' | 'next'} which @param {(StoredApprover & { open?: OpenRegistration }) | null} record */
+const keep = (which, record) => withDb((db) => db.transaction('approver', 'readwrite').objectStore('approver').put(record, which));
+
+/** The keys of a registration that is not settled, or undefined. */
+export const nextApprover = () => recordOf('next');
+
+/** Says of the keys of this registration that they are on their way to the box. @param {OpenRegistration} open */
+export async function markNext(open) {
+  const next = await recordOf('next');
+  if (next !== undefined) await keep('next', { ...next, open });
 }
+
+/** The box has the keys of this registration: they are the phone's now. */
+export async function adoptNext() {
+  const next = await recordOf('next');
+  if (next === undefined) return;
+  await keep('me', { credentialId: next.credentialId, deviceKey: next.deviceKey });
+  await keep('next', null);
+}
+
+/** The box has not taken the keys of this registration and will not. */
+export const dropNext = () => keep('next', null);
+
+/**
+ * The approver this phone is, or undefined when it holds none (a new install, cleared data). A phone whose first registration has no certain
+ * answer offers those keys: the box says whether it has them. @returns {Promise<StoredApprover | undefined>}
+ */
+export const storedApprover = async () => (await recordOf('me')) ?? recordOf('next');
 
 /** @param {unknown} v @returns {ArrayBuffer} */
 function buffer(v) {
@@ -152,7 +169,7 @@ function buffer(v) {
 }
 
 /**
- * Makes the passkey and the device key of a new approver, keeps the device key on this phone, and proves both over the
+ * Makes the passkey and the device key of a new approver, keeps the device key on this phone as `next`, and proves both over the
  * registration challenge. Returns the body members the box's /setup, /recover and /recover/register take.
  * @param {Uint8Array} nonce
  */
@@ -175,18 +192,19 @@ export async function registerApprover(nonce) {
   const key = attestedKey(new Uint8Array(buffer(authData)));
   if (key === undefined) throw new Error('the passkey is not an ES256 key this box can use');
   const credentialId = toB64u(key.credentialId);
-  await withDb((db) => db.transaction('approver', 'readwrite').objectStore('approver').put({ credentialId, deviceKey: pair.privateKey }, 'me'));
+  const next = { credentialId, deviceKey: pair.privateKey };
+  await keep('next', next);
   const approver = { credential_id: credentialId, cose_key: toB64u(key.coseKey), device_public_key: toB64u(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))) };
-  return { approver, proof: await prove(nonce, await registrationChallenge(nonce)) };
+  return { approver, proof: await prove(nonce, await registrationChallenge(nonce), next) };
 }
 
 /**
  * One approver proof: a passkey assertion (user verification required) and the device key's signature, both over the same
  * challenge. The device signature is WebCrypto's raw r||s, which is what the box verifies.
- * @param {Uint8Array} nonce @param {Uint8Array<ArrayBuffer>} challenge
+ * @param {Uint8Array} nonce @param {Uint8Array<ArrayBuffer>} challenge @param {StoredApprover} [as] the keys to prove; the phone's own when left out
  */
-export async function prove(nonce, challenge) {
-  const me = await storedApprover();
+export async function prove(nonce, challenge, as) {
+  const me = as ?? (await storedApprover());
   if (me === undefined) throw new Error('this phone holds no approver key: use recovery');
   const assertion = /** @type {{ response?: { authenticatorData?: unknown, clientDataJSON?: unknown, signature?: unknown } } | null} */ (
     await browser().navigator.credentials.get({
