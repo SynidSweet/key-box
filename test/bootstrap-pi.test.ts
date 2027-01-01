@@ -413,7 +413,7 @@ test('KBOX-48 a failing middle step writes "Key box setup stopped at: <step>" to
   assert.equal(b.file('var/lib/kb-bootstrap/enabled'), undefined);
 });
 
-for (const [program, step] of [['kb-bench.ts', 'measure'], ['kb-code.ts setup', 'join']] as const) {
+for (const [program, stops] of [['kb-bench.ts', false], ['kb-code.ts setup', true]] as const) {
   const runs = (b: Boot): readonly string[] => b.events.filter((x) => x.startsWith('node ') && x.includes(program));
 
   test(`KBOX-67 a crash of ${program} in the setup costs nothing: it is run again, with the box's name as before`, async (t) => {
@@ -424,14 +424,14 @@ for (const [program, step] of [['kb-bench.ts', 'measure'], ['kb-code.ts setup', 
     assert.equal(new Set(runs(b)).size, 1, 'every run has the same arguments and the same KB_DOMAIN');
   });
 
-  test(`KBOX-67 ${program} that crashes three times stops the setup at ${step}, and one that ends by itself is not run again`, async (t) => {
-    const crashed = await bootstrap(t, { env: { FAKE_NODE_AT: program, FAKE_NODE_ENDS: 'SEGV SEGV SEGV' } });
-    assert.notEqual(crashed.status, 0);
-    assert.equal(runs(crashed).length, 3);
-    assert.ok((crashed.file('var/lib/kb-bootstrap/stopped') ?? '').startsWith(`Key box setup stopped at: ${step}.`));
-    const refused = await bootstrap(t, { env: { FAKE_NODE_AT: program, FAKE_NODE_ENDS: '1' } });
-    assert.notEqual(refused.status, 0);
-    assert.equal(runs(refused).length, 1);
+  test(`KBOX-67 ${program} is tried three times at most when it crashes, and not again when it ends by itself; ${stops ? 'then the setup stops' : 'the setup goes on without the measurement'}`, async (t) => {
+    for (const [ends, tries] of [['SEGV SEGV SEGV', 3], ['1', 1]] as const) {
+      const b = await bootstrap(t, { env: { FAKE_NODE_AT: program, FAKE_NODE_ENDS: ends } });
+      assert.equal(runs(b).length, tries, ends);
+      assert.equal(b.status !== 0, stops, ends);
+      assert.equal(b.file('var/lib/kb-bootstrap/stopped')?.startsWith('Key box setup stopped at: join.') ?? false, stops, ends);
+      if (!stops) assert.match(b.stderr, /This Pi was not measured/);
+    }
   });
 }
 
@@ -439,8 +439,8 @@ test('KBOX-67 a setup that stops once the box starts by itself asks for the plug
   const late = await bootstrap(t, { env: { FAKE_NODE_AT: 'kb-code.ts setup', FAKE_NODE_ENDS: '1' } });
   assert.match(late.console, /Key box setup stopped at: join\. Pull the plug and put it in again\.$/m);
   assert.doesNotMatch(late.console, /Write the card again/);
-  const early = await bootstrap(t, { env: { FAKE_NODE_AT: 'kb-bench.ts', FAKE_NODE_ENDS: '1' } });
-  assert.match(early.console, /Key box setup stopped at: measure\. Write the card again\.$/m);
+  const early = await bootstrap(t, { env: { FAKE_APT_FAIL_CHRONY: '1' } });
+  assert.match(early.console, /Key box setup stopped at: \S[^\n]*\. Write the card again\.$/m);
 });
 
 test('KBOX-48 a nftables file the check refuses stops the bootstrap before the firewall service is enabled', async (t) => {
