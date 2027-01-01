@@ -578,6 +578,19 @@ test('KBOX-64 ready: a start time over its budget is listed, and running again d
   ]);
 });
 
+test('KBOX-64 ready: the web server answers before core and the relay do: it waits for their sockets, so the page behind the code works and the start times are measured', async (t) => {
+  const w = await world(t);
+  seedBench(w, {});
+  const born: Readonly<Record<string, number>> = { '/run/keybox/http.sock': READY_NOW - 60_000 + 12_000, '/run/keyrelay/http.sock': READY_NOW - 59_000 + 9_000 };
+  const late = readyDeps(w, { socketBornMs: (path) => (w.waits.length >= 2 ? (born[path] ?? Number.NaN) : Number.NaN) });
+  assert.equal(await runReady(late), 0);
+  assert.equal(w.waits.length, 2);
+  const ready = JSON.parse(read(w.facts)).ready;
+  assert.notEqual(ready.core_start_ms, null);
+  assert.notEqual(ready.relay_start_ms, null);
+  assert.ok(lines(w).includes('Key box, step 4 of 4: starting'), lines(w).join('\n'));
+});
+
 test('KBOX-64 ready: a start time that cannot be measured is recorded as null and never stops the box being ready', async (t) => {
   const w = await world(t);
   seedBench(w, { copy_ms: 1, bytes: 1, self_check_ms: 1, peak_rss_kb: 1 });
