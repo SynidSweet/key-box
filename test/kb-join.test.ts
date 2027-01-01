@@ -543,7 +543,7 @@ test('KBOX-64 ready: the TLS check failing shows the step-4 line and never "Key 
 
 test('KBOX-64 ready: a pass records the start times and MemAvailable, none of the update items over, then "Key box ready."', async (t) => {
   const w = await world(t);
-  seedBench(w, { copy_ms: 30_000, bytes: 150_000_000, self_check_ms: 5_000, peak_rss_kb: 400_000 - 65_536 });
+  seedBench(w, { copy_ms: 75_000, bytes: 150_000_000, self_check_ms: 15_000, peak_rss_kb: 400_000 - 65_536 });
   assert.equal(await runReady(readyDeps(w)), 0);
   const facts = JSON.parse(read(w.facts));
   assert.deepEqual(facts.ready, { core_start_ms: 12_000, relay_start_ms: 9_000, mem_available_kb: 400_000 });
@@ -555,13 +555,13 @@ test('KBOX-64 ready: a pass records the start times and MemAvailable, none of th
 
 test('KBOX-64 ready: each update item over its budget is listed in bench.over with its measured value and budget', async (t) => {
   const w = await world(t);
-  seedBench(w, { copy_ms: 30_001, bytes: 1, self_check_ms: 5_001, peak_rss_kb: 400_000 - 65_535 }, [{ item: 'sha256', measured: 9, budget: 5 }]);
+  seedBench(w, { copy_ms: 75_001, bytes: 1, self_check_ms: 15_001, peak_rss_kb: 400_000 - 65_535 }, [{ item: 'sha256', measured: 9, budget: 5 }]);
   assert.equal(await runReady(readyDeps(w)), 0);
   const over = JSON.parse(read(w.facts)).bench.over;
   assert.deepEqual(over, [
     { item: 'sha256', measured: 9, budget: 5 },
-    { item: 'update.copy', measured: 30_001, budget: 30_000, unit: 'ms' },
-    { item: 'update.self_check', measured: 5_001, budget: 5_000, unit: 'ms' },
+    { item: 'update.copy', measured: 75_001, budget: 75_000, unit: 'ms' },
+    { item: 'update.self_check', measured: 15_001, budget: 15_000, unit: 'ms' },
     { item: 'update.memory', measured: 65_535, budget: 65_536, unit: 'KiB' },
   ]);
 });

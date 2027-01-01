@@ -112,10 +112,10 @@ test('KBOX-6 CLI: KB_TIME_OK_FILE naming a missing file refuses a trust request 
   }
 });
 
-test('KBOX-6 deploy: kb-install.service sets KB_TIME_OK_FILE to the constant of src/pure/time-gate.ts and keeps TimeoutStartSec=120s', () => {
+test('KBOX-6 deploy: kb-install.service sets KB_TIME_OK_FILE to the constant of src/pure/time-gate.ts and keeps TimeoutStartSec=300s', () => {
   const unit = readFileSync(DEPLOY, 'utf8');
   assert.ok(unit.split('\n').includes(`Environment=KB_TIME_OK_FILE=${TIME_OK_FILE}`));
-  assert.ok(unit.split('\n').includes('TimeoutStartSec=120s'));
+  assert.ok(unit.split('\n').includes('TimeoutStartSec=300s'));
 });
 
 test('KBOX-6 N-M3: kb-install --self-check --for-update fails unless KB_TIME_OK_FILE equals the constant; plain --self-check is unchanged', () => {

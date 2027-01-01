@@ -272,15 +272,15 @@ test('rehearsal records copy_ms from the clock, the bytes, the check window and 
   assert.deepEqual(w.bench()['update'], { copy_ms: 7 * Object.keys(FILES).length, bytes: BYTES, self_check_ms: 1500, peak_rss_kb: 51_200 });
 });
 
-test('N-M4: two checks of 3 s are one 6 s window, over the 5 s budget though each alone is under it; selfCheck runs first and ends before joinCheck starts', async (t) => {
+test('N-M4: two checks of 9 s are one 18 s window, over the 15 s budget though each alone is under it; selfCheck runs first and ends before joinCheck starts', async (t) => {
   const w = await world(t);
-  await runBench(w.deps({ units: { selfCheck: check(w, 'self', 3000), joinCheck: check(w, 'join', 3000) } }));
+  await runBench(w.deps({ units: { selfCheck: check(w, 'self', 9000), joinCheck: check(w, 'join', 9000) } }));
   assert.deepEqual(w.events.map((e) => e.replace(/:until=.*/, '')), ['self:start', 'self:end', 'join:start', 'join:end']);
   const untils = w.events.filter((e) => e.includes('until=')).map((e) => e.replace(/.*until=/, ''));
   assert.equal(untils[0], untils[1], 'one bound for both spawns');
   const bench = w.bench();
-  assert.equal((bench['update'] as Record<string, unknown>)['self_check_ms'], 6000);
-  assert.deepEqual(bench['over'], [{ item: 'update.self_check', measured: 6000, budget: 5000, unit: 'ms' }]);
+  assert.equal((bench['update'] as Record<string, unknown>)['self_check_ms'], 18_000);
+  assert.deepEqual(bench['over'], [{ item: 'update.self_check', measured: 18_000, budget: 15_000, unit: 'ms' }]);
 });
 
 test('N-M4: two checks of 2 s are a 4 s window, not over', async (t) => {
@@ -300,7 +300,7 @@ test('a check that hangs, either spawn, is cut at the installer bound and is ove
     await runBench(w.deps({ units }));
     const bench = w.bench();
     assert.equal((bench['update'] as Record<string, unknown>)['self_check_ms'], SELF_CHECK_WITHIN_MS, which);
-    assert.deepEqual(bench['over'], [{ item: 'update.self_check', measured: SELF_CHECK_WITHIN_MS, budget: 5000, unit: 'ms' }], which);
+    assert.deepEqual(bench['over'], [{ item: 'update.self_check', measured: SELF_CHECK_WITHIN_MS, budget: 15_000, unit: 'ms' }], which);
     if (which === 'selfCheck') assert.equal(w.events.some((e) => e.startsWith('join')), false, 'joinCheck is not run after a failed selfCheck');
   }
 });
@@ -308,25 +308,25 @@ test('a check that hangs, either spawn, is cut at the installer bound and is ove
 test('a check that fails at once is still over: the update would roll back, so the window records the bound', async (t) => {
   const w = await world(t);
   await runBench(w.deps({ units: { selfCheck: () => Promise.resolve(false), joinCheck: () => Promise.resolve(true) } }));
-  assert.deepEqual(w.bench()['over'], [{ item: 'update.self_check', measured: SELF_CHECK_WITHIN_MS, budget: 5000, unit: 'ms' }]);
+  assert.deepEqual(w.bench()['over'], [{ item: 'update.self_check', measured: SELF_CHECK_WITHIN_MS, budget: 15_000, unit: 'ms' }]);
 });
 
-test('bench.over lists the update.copy item when the copy is over 30 s and nothing the bench does not own', async (t) => {
+test('bench.over lists the update.copy item when the copy is over 75 s and nothing the bench does not own', async (t) => {
   const w = await world(t);
   const slow = (path: string, bytes: Uint8Array): void => {
     mkdirSync(join(path, '..'), { recursive: true });
     writeFileSync(path, bytes);
-    w.clock.advance(6001);
+    w.clock.advance(15_001);
   };
   await runBench(w.deps({ writeDurable: slow }));
-  assert.deepEqual(w.bench()['over'], [{ item: 'update.copy', measured: 6001 * Object.keys(FILES).length, budget: 30_000, unit: 'ms' }]);
+  assert.deepEqual(w.bench()['over'], [{ item: 'update.copy', measured: 15_001 * Object.keys(FILES).length, budget: 75_000, unit: 'ms' }]);
 });
 
 test('the budgets are the installer bounds halved, and an item is over only strictly above its budget', () => {
   assert.equal(BUDGET.copy_ms, COPY_DEADLINE_MS / 2);
   assert.equal(BUDGET.self_check_ms, SELF_CHECK_WITHIN_MS / 2);
-  assert.deepEqual(overItems({ copy_ms: 30_000, self_check_ms: 5000 }, null, null, null), []);
-  assert.deepEqual(overItems({ copy_ms: 30_001, self_check_ms: 5001 }, null, null, null).map((o) => o.item), ['update.copy', 'update.self_check']);
+  assert.deepEqual(overItems({ copy_ms: 75_000, self_check_ms: 15_000 }, null, null, null), []);
+  assert.deepEqual(overItems({ copy_ms: 75_001, self_check_ms: 15_001 }, null, null, null).map((o) => o.item), ['update.copy', 'update.self_check']);
 });
 
 test('the real units, as the installer builds them: selfCheck passes --for-update and KB_TIME_OK_FILE=TIME_OK_FILE, joinCheck passes --self-check and no environment', async (t) => {
