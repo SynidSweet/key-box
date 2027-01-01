@@ -18,6 +18,8 @@ export const FIXED = {
   deviceKeyWarning: 'This phone keeps a device key that cannot be copied. If you reinstall the app or clear its data, you will need to recover.',
   withheld: 'response withheld: it carried a key',
   upstreamRefused: 'upstream refused the key',
+  /** KBOX-34 (revision 11): an add_key the requester marked admin. */
+  keptAsAdmin: 'It is kept as an admin key: every change to it asks you, and a machine you allow can use it through the box without seeing it.',
   /** KBOX-60: a set_schedule with no grace, on a key an app's runtime holds. */
   noGraceApps: 'Apps still holding the old key fail until they redeploy.',
   /** KBOX-60: a demote that ends in ordinary: relay use ends (the grants go), the workstation leak check stops watching its value (the share file drops it), the allow rules stay. */
@@ -109,6 +111,7 @@ function sentences(action: Action, ctx: PageContext): string[] {
         `Add the ${action.platform} key ${action.name} for ${action.projects.join(', ')}.`,
         `Scope: ${action.scope.items.length === 0 ? 'none' : action.scope.items.join(', ')}.`,
         ...(action.location === undefined ? [] : [locationLine(action.location)]),
+        ...(action.mark_admin === true ? [FIXED.keptAsAdmin] : []),
       ];
     case 'delete_key':
       return [`Delete the key ${action.keyref} at its platform.`, ...deletionLines(ctx.deletion)];
