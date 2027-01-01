@@ -331,7 +331,8 @@ outside the repo.
   A screen that cannot take the font (none plugged in, or plain text mode) stopped the whole setup; the offline VM showed it, the emulated Pi could not.
   And one crash of `kb-join` at a boot left the box dead until its plug was pulled: the four boot programs now start again after a crash.
   The same in the setup script: a crash of `kb-code setup`, its last program, of `kb-bench` or of the installer's first start ended the setup; each was seen once
-  in the emulated Pi, where Node crashes at random.
+  in the emulated Pi. The crashes were the emulator's: counted on one disk with one Node, 18 of 70 starts under QEMU 7.2 (two machines, two processors), 0 of 40 under
+  QEMU 10.0, which the rehearsal uses since.
   Authorised S-795 edits, each a commit of its own: `test/bootstrap-pi.test.ts`, `test/bootstrap-text.test.ts`,
   `test/deploy-units.test.ts`, `test/kb-bench.test.ts`, `test/kb-join.test.ts`, `test/install-time-gate.test.ts` (new numbers and names).
 

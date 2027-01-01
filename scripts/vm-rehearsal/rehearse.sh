@@ -60,7 +60,7 @@ case "${1:-}" in
   up)
     dir=$(readlink -f "$2"); fetch_image
     docker run -d --name "$NAME" -p 127.0.0.1:9443:9443 -p 127.0.0.1:8443:8443 --cpus=6 --memory=3g --memory-swap=3g -v "$dir:/in:ro" -v "$HOME/.cache/key-box-vm/$IMAGE:/img/base.img:ro" \
-      node:24 bash /in/inside.sh >/dev/null
+      node:24-trixie bash /in/inside.sh >/dev/null   # trixie for its QEMU 10: under bookworm's 7.2 one start of Node in four crashes in the guest
     echo "container $NAME started; its log: docker logs $NAME" ;;
   g) docker exec "$NAME" python3 /in/guest.py "$2" ;;
   screen) docker exec "$NAME" python3 /in/guest.py 'fold -w "$(stty -F /dev/tty1 size | cut -d" " -f2)" /dev/vcs1 | sed "s/ *$//" | grep -v "^$"' ;;
