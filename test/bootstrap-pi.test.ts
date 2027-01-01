@@ -527,6 +527,17 @@ test('KBOX-65 chrony.conf has exactly three NTS servers and no plain source: no 
   for (const l of ['authselectmode require', 'minsources 2', 'nocerttimecheck 1', 'makestep 1 3']) assert.equal(conf.filter((c) => c === l).length, 1, l);
 });
 
+test('KBOX-65 the time daemon asks over IPv4 only, and its defaults keep what the package sets: a home that names IPv6 addresses and has no way out over IPv6 left the NTS handshake waiting', async (t) => {
+  const defaults = read('deploy/chrony.defaults').split('\n').filter((l) => l.trim() !== '' && !l.startsWith('#'));
+  // The noble package 4.5 ships DAEMON_OPTS="-F 1" and SYNC_IN_CONTAINER="no" (read in the emulated machine, 2027-01-01).
+  assert.deepEqual(defaults, ['DAEMON_OPTS="-F 1 -4"', 'SYNC_IN_CONTAINER="no"']);
+  const b = await bootstrap(t);
+  assert.equal(b.status, 0, b.stderr);
+  assert.equal(b.file('etc/default/chrony'), read('deploy/chrony.defaults'));
+  const copied = at(/^cp "\$K\/opt\/keybox\/current\/deploy\/chrony\.defaults" "\$K\/etc\/default\/chrony"$/);
+  assert.ok(copied > at(/^apt-get install -y chrony tailscale$/) && copied < at(/^systemctl unmask chrony\.service$/), 'in place before chrony first runs');
+});
+
 test('KBOX-65 the resolved drop-in turns DNS over TLS and DNSSEC off, so names never depend on the clock', () => {
   const resolve = directives(read('deploy/resolved-keybox.conf'), 'Resolve');
   assert.deepEqual([resolve.get('DNSOverTLS'), resolve.get('DNSSEC')], [['no'], ['no']]);
