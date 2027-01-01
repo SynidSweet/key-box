@@ -1,2 +1,6 @@
-# /etc/default/tailscaled (KBOX-44): lets the caddy user fetch the box's certificate from the local tailscaled.
+# /etc/default/tailscaled (KBOX-44), in place of the package's own file, so it keeps that file's two variables: tailscaled.service runs
+# `--port=${PORT} $FLAGS`, and with no PORT tailscaled ends at once (seen in the rehearsal). 41641 is the port the firewall lets out.
+PORT="41641"
+FLAGS=""
+# Lets the caddy user fetch the box's certificate from the local tailscaled.
 TS_PERMIT_CERT_UID=caddy
