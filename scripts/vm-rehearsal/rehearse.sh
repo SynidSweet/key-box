@@ -64,8 +64,8 @@ case "${1:-}" in
     echo "container $NAME started; its log: docker logs $NAME" ;;
   g) docker exec "$NAME" python3 /in/guest.py "$2" ;;
   screen) docker exec "$NAME" python3 /in/guest.py 'fold -w "$(stty -F /dev/tty1 size | cut -d" " -f2)" /dev/vcs1 | sed "s/ *$//" | grep -v "^$"' ;;
-  snap) docker exec "$NAME" sh -c "echo 'savevm $2' | socat -t600 - UNIX-CONNECT:/work/mon,shut-none" | tail -1 ;;
-  back) docker exec "$NAME" sh -c "echo 'loadvm $2' | socat -t600 - UNIX-CONNECT:/work/mon,shut-none" | tail -1 ;;
+  snap) docker exec "$NAME" sh -c "echo 'savevm $2' | socat -t${KBH_WAIT:-40} - UNIX-CONNECT:/work/mon" | tail -1 ;;
+  back) docker exec "$NAME" sh -c "echo 'loadvm $2' | socat -t${KBH_WAIT:-40} - UNIX-CONNECT:/work/mon" | tail -1 ;;
   down) docker rm -f "$NAME" ;;
   *) sed -n '2,14p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

@@ -57,7 +57,7 @@ function picture(name: string): void {
 
 /** `kbox` in a container of its own, its folder kept between calls, the box's name sent to the published port. */
 const kboxArgs = (args: readonly string[]): string[] => [
-  'run', '--rm', '--network', 'host', '--add-host', `${domain}:127.0.0.1`, '-v', `${tree}:/tree:ro`, '-v', `${repo}:/repo:ro`, '-v', `${join(out, 'kbox')}:/kbox`, '-v', `${join(dir, 'seed/ca.crt')}:/ca.crt:ro`,
+  'run', '--rm', '--user', `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, '--network', 'host', '--add-host', `${domain}:127.0.0.1`, '-v', `${tree}:/tree:ro`, '-v', `${repo}:/repo:ro`, '-v', `${join(out, 'kbox')}:/kbox`, '-v', `${join(dir, 'seed/ca.crt')}:/ca.crt:ro`,
   '-e', 'NODE_EXTRA_CA_CERTS=/ca.crt', '-e', 'KBOX_HOME=/kbox', '-e', 'GIT_CONFIG_COUNT=1', '-e', 'GIT_CONFIG_KEY_0=safe.directory', '-e', 'GIT_CONFIG_VALUE_0=*', 'node:24', 'node', '/tree/scripts/kbox.ts', ...args,
 ];
 interface Running { readonly child: ChildProcess; text: string; readonly ended: Promise<number> }
@@ -151,7 +151,8 @@ async function walk(phone: Phone): Promise<void> {
   seen('the box came back from a power cut with its phone, its pass and its release');
 }
 
-mkdirSync(join(out, 'kbox'), { recursive: true });
+mkdirSync(out, { recursive: true });
+mkdirSync(join(out, 'kbox'), { recursive: true, mode: 0o700 });
 const browser = await launchChromium(domain, 8443);
 const phone = await Phone.open(browser.cdp, out);
 try {
