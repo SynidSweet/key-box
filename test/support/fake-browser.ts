@@ -76,14 +76,17 @@ export async function defineApprover(t: TestContext): Promise<void> {
 export interface NewPhone {
   /** How many passkeys it has made. */
   readonly made: () => number;
-  /** The approver record in its storage. */
+  /** The record of the approver it is, in its storage. */
   readonly held: () => unknown;
+  /** The owner turns the next passkey prompt away. */
+  cancelPrompt(): void;
 }
 
 /** A phone that holds no approver yet: it makes passkeys and keeps the record a page puts into its storage. */
 export function defineNewPhone(t: TestContext): NewPhone {
   let made = 0;
-  let held: unknown;
+  let cancelled = false;
+  const held = new Map<string, unknown>();
   /** An IndexedDB request that succeeds with `result` in the next microtask. */
   const done = (result: unknown): object => {
     const request = { result, error: null, onsuccess: null as (() => void) | null, onerror: null, onupgradeneeded: null };
@@ -91,9 +94,9 @@ export function defineNewPhone(t: TestContext): NewPhone {
     return request;
   };
   const store = {
-    get: () => done(held),
-    put: (value: unknown) => {
-      held = value;
+    get: (key: string) => done(held.get(key)),
+    put: (value: unknown, key: string) => {
+      held.set(key, value);
       return done(undefined);
     },
   };
@@ -107,7 +110,17 @@ export function defineNewPhone(t: TestContext): NewPhone {
     data.fill(made, 55, 71);
     return Promise.resolve({ response: { getAuthenticatorData: () => data.buffer } });
   };
-  const get = (): Promise<unknown> => Promise.resolve({ response: { authenticatorData: bytes(37), clientDataJSON: bytes(8), signature: bytes(8) } });
+  const get = (): Promise<unknown> => {
+    if (!cancelled) return Promise.resolve({ response: { authenticatorData: bytes(37), clientDataJSON: bytes(8), signature: bytes(8) } });
+    cancelled = false;
+    return Promise.reject(new Error('The prompt was turned away.'));
+  };
   define('navigator', { credentials: { create, get } }, t);
-  return { made: () => made, held: () => held };
+  return {
+    made: () => made,
+    held: () => held.get('me'),
+    cancelPrompt: () => {
+      cancelled = true;
+    },
+  };
 }

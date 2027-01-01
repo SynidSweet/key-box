@@ -7,10 +7,14 @@ import type { TestContext } from 'node:test';
 import { FakeElement, define, defineNewPhone } from './support/fake-browser.ts';
 import type { NewPhone } from './support/fake-browser.ts';
 
-const DONE = 'This phone approves for the box now.';
-
 /** What the box does with one call: an answer, or none. */
 type Reply = { readonly status: number; readonly json: unknown } | 'lost';
+
+const DONE = 'This phone approves for the box now.';
+/** The credential id the fake phone gives the passkey it makes as its n-th. */
+const passkey = (n: number): string => Buffer.alloc(16, n).toString('base64url');
+const refusal = (status: number, message: string): Reply => ({ status, json: { error: { message } } });
+const ACCEPTED: Reply = { status: 201, json: { approver_id: 'a' } };
 
 interface Page {
   /** Presses the button (or the one of another route) and waits until the page has said how it ended. */
@@ -51,7 +55,6 @@ async function openPage(t: TestContext, path: '/setup' | '/recover', box: (path:
   };
 }
 
-const refusal = (status: number, message: string): Reply => ({ status, json: { error: { message } } });
 
 for (const path of ['/setup', '/recover'] as const) {
   test(`KBOX-49 KBOX-20 an answer of ${path} that is lost after the box took the phone: the next press finds that out and keeps the accepted keys`, async (t) => {
@@ -59,10 +62,9 @@ for (const path of ['/setup', '/recover'] as const) {
     const first = await page.press();
     assert.match(first, /may have taken this phone/);
     assert.match(first, /press the button again/i);
-    const accepted = page.held();
     assert.equal(await page.press(), DONE);
     assert.equal(page.made(), 1, 'no second passkey');
-    assert.equal(page.held(), accepted);
+    assert.equal(page.held(), passkey(1));
     assert.equal(page.sent.filter((target) => target === path).length, 1, 'registered once');
   });
 }
@@ -100,6 +102,41 @@ test('KBOX-20 after a lost recovery the other button replaces no keys either, an
   const words = await page.press('/recover/register');
   assert.match(words, /already approves for the box/);
   assert.equal(page.made(), 1);
+});
+
+test('KBOX-20 the keys of a phone that approves are replaced only when the box has the new ones: not by a prompt turned away, refused words or a lost answer', async (t) => {
+  const phone = defineNewPhone(t);
+  assert.equal(await (await openPage(t, '/setup', () => ACCEPTED, phone)).press(), DONE);
+  const replies: Reply[] = [refusal(403, 'These words are not the ones on the screen.'), 'lost'];
+  const recovery = await openPage(t, '/recover', (target) => (target === '/app/view' ? refusal(403, 'not known') : (replies.shift() ?? 'lost')), phone);
+  phone.cancelPrompt();
+  assert.equal(await recovery.press(), 'The prompt was turned away.');
+  assert.equal(recovery.held(), passkey(1));
+  assert.equal(await recovery.press(), 'These words are not the ones on the screen.');
+  assert.equal(recovery.held(), passkey(1));
+  assert.match(await recovery.press(), /may have taken this phone/);
+  assert.equal(recovery.held(), passkey(1));
+  assert.equal(phone.made(), 4);
+  const later = await openPage(t, '/recover', (target) => (target === '/app/view' ? { status: 200, json: {} } : 'lost'), phone);
+  assert.equal(await later.press(), DONE);
+  assert.equal(later.held(), passkey(4), 'the box had the last ones');
+});
+
+test('KBOX-49 a phone whose clock is set back after a lost answer waits no longer than the box can take', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  let answers = false;
+  const page = await openPage(t, '/setup', (target) => (target === '/app/view' ? refusal(403, 'not known') : answers ? ACCEPTED : 'lost'));
+  await page.press();
+  answers = true;
+  t.mock.timers.setTime(1_700_000_000_000);
+  assert.match(await page.press(), /in 160 seconds/);
+  t.mock.timers.tick(160_000);
+  assert.equal(await page.press(), DONE);
+});
+
+test('KBOX-53 a phone that joins and loses the answer is told to have the request denied, since it cannot show the words to compare', async (t) => {
+  const page = await openPage(t, '/recover', () => 'lost');
+  assert.match(await page.press('/recover/register'), /other phone shows a request, deny it/);
 });
 
 test('KBOX-49 a phrase the box would refuse is refused on the page, in words, before a passkey is made', async (t) => {
