@@ -35,6 +35,14 @@ write_files:
     permissions: '0644'
     content: |
       DPkg::Lock::Timeout "1800";
+      Acquire::Retries "5";
+  # A download that fails on the way is tried again, so a network hiccup does not cost a new card. What arrives is still checked below.
+  - path: /root/.curlrc
+    permissions: '0600'
+    content: |
+      retry = 5
+      retry-delay = 10
+      retry-all-errors
   # unattended-upgrades also takes Tailscale's packages (the origin its Release file names).
   - path: /etc/apt/apt.conf.d/52keybox-tailscale
     permissions: '0644'
