@@ -993,6 +993,8 @@ systemd 255's `systemctl enable --now` answers 0 although the unit's start faile
 
 **`KBOX-64`, a boot program that crashes is started again.**
 
+The setup script itself starts two programs of ours, `kb-bench` and, last, `kb-code setup`. A crash of either stopped the whole setup; with the last one the box was ready and its screen asked for a new card instead of showing the code (seen in the emulated machine). The script now runs each again when a signal ended it, three times at most; one that ends by itself is not run again. Its words for a stop say what helps: once the units are enabled every boot starts the box and shows a code, so they are `Pull the plug and put it in again.`, and before that `Write the card again.`
+
 `kb-join.service` had `Restart=no`, so that the words of a decided stop (a wrong name, a damaged trust file) stay on the screen. One crash of it therefore left core, the relay and Caddy unstarted until somebody pulled the plug (seen in the emulated machine, after a power cut). `kb-join` and `kb-ready` now have `Restart=on-failure`, `RestartPreventExitStatus=1`, `RestartSec=5` and `RestartMode=direct`: a signal or an error the program did not expect (`kb-join.ts` gives 2) starts them again, exit 1, their own decision, does not, and what waits for them goes on waiting (without `direct` systemd fails every waiting start job at the first failure). `kb-code` and `kb-install` have `Restart=on-abnormal` and `RestartSec=5`: a signal or the time limit starts them again, and what is ordered after them (core, `kb-join`) does not wait for that. For `kb-install` the next run is what rolls back an install that was cut off (`KBOX-6`), now at once and not at the next boot.
 
 **`KBOX-64`, ready waits for core and the relay.**

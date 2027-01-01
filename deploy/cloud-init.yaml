@@ -76,7 +76,9 @@ runcmd:
       if [ "$rc" -ne 0 ]; then
         rm -f "$K/usr/sbin/policy-rc.d"
         mkdir -p "$K/var/lib/kb-bootstrap"
-        msg="Key box setup stopped at: $CUR. Write the card again."
+        # Once the units are enabled every boot starts the box and shows a code by itself; before that only a new card helps.
+        if [ -f "$K/var/lib/kb-bootstrap/enabled" ]; then way="Pull the plug and put it in again."; else way="Write the card again."; fi
+        msg="Key box setup stopped at: $CUR. $way"
         printf '%s\n' "$msg" >> "$K/dev/tty1"
         printf '%s\n' "$msg" > "$K/var/lib/kb-bootstrap/stopped"
       fi
@@ -91,6 +93,16 @@ runcmd:
       mkdir -p "$K/var/lib/kb-bootstrap"
       printf '%s\n' "$1" > "$K/var/lib/kb-bootstrap/step"
       if [ -n "${2:-}" ]; then printf 'Key box setup, %s\n' "$2" >> "$K/dev/tty1"; fi
+    }
+    # Runs a program of ours, and again when a signal ended it (128 and up), three times at most; one that ends by itself has decided.
+    again() {
+      for try in 1 2 3; do
+        rc=0
+        "$@" || rc=$?
+        if [ "$rc" -lt 128 ]; then break; fi
+        echo "a crash, try $try of 3: $*" >&2
+      done
+      return "$rc"
     }
   # ssh first (design 3.6a): these need no network and no correct clock.
   - step ssh
@@ -223,7 +235,7 @@ runcmd:
     systemctl restart chrony tailscaled
   - |
     step measure "4 of 5: measuring this Pi (about two minutes)"
-    "${KB_NODE:-/opt/keybox/current/bin/node}" /opt/keybox/current/src/cli/kb-bench.ts
+    again "${KB_NODE:-/opt/keybox/current/bin/node}" /opt/keybox/current/src/cli/kb-bench.ts
   # Enable without --now: from here every boot shows a code by itself, so bootcmd stays silent.
   - |
     step enable
@@ -235,4 +247,4 @@ runcmd:
     systemctl start kb-ready.service
   # The setup code: only now, after "ready", so the code appears only when the page works. Its words go to tty1 only.
   - |
-    KB_DOMAIN="$KB_DOMAIN" "${KB_NODE:-/opt/keybox/current/bin/node}" /opt/keybox/current/src/cli/kb-code.ts setup
+    KB_DOMAIN="$KB_DOMAIN" again "${KB_NODE:-/opt/keybox/current/bin/node}" /opt/keybox/current/src/cli/kb-code.ts setup

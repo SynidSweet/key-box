@@ -330,6 +330,7 @@ outside the repo.
   A request written by a release that was rolled back closed the phone's whole list (`test/approvals-later-release.test.ts`).
   A screen that cannot take the font (none plugged in, or plain text mode) stopped the whole setup; the offline VM showed it, the emulated Pi could not.
   And one crash of `kb-join` at a boot left the box dead until its plug was pulled: the four boot programs now start again after a crash.
+  The same in the setup script: a crash of its last program, `kb-code setup`, made a ready box ask for a new card.
   Authorised S-795 edits, each a commit of its own: `test/bootstrap-pi.test.ts`, `test/bootstrap-text.test.ts`,
   `test/deploy-units.test.ts`, `test/kb-bench.test.ts`, `test/kb-join.test.ts`, `test/install-time-gate.test.ts` (new numbers and names).
 
