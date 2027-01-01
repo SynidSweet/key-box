@@ -56,3 +56,14 @@ test('KBOX-44 caddy.service starts after and wants tailscaled, and tailscaled le
   assert.match(unit, /^Wants=.*\btailscaled\.service\b/m);
   assert.match(read('deploy/tailscaled.defaults'), /^TS_PERMIT_CERT_UID=caddy$/m);
 });
+
+test('KBOX-44 the tailscaled defaults set every variable the packaged unit puts on its command line: the file replaces the package\'s, and an empty --port= ends tailscaled at once', () => {
+  // ExecStart of tailscaled.service as the noble package 1.106.6 ships it (read in the emulated machine, 2027-01-01).
+  const execStart = '/usr/sbin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock --port=${PORT} $FLAGS';
+  const used = [...execStart.matchAll(/\$\{?([A-Z_]+)\}?/g)].map((m) => m[1]);
+  assert.deepEqual(used, ['PORT', 'FLAGS']);
+  const set = new Map(read('deploy/tailscaled.defaults').split('\n').flatMap((l) => { const m = /^([A-Z_]+)="?([^"]*)"?$/.exec(l); return m === null ? [] : [[m[1] ?? '', m[2] ?? ''] as const]; }));
+  assert.equal(set.get('PORT'), '41641', 'the port the firewall lets out');
+  assert.match(read('deploy/keybox-nftables.nft'), /udp sport 41641 accept/);
+  assert.equal(set.get('FLAGS'), '');
+});
