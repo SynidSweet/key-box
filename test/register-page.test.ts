@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { FakeElement, define, defineNewPhone } from './support/fake-browser.ts';
+import type { NewPhone } from './support/fake-browser.ts';
 
 const DONE = 'This phone approves for the box now.';
 
@@ -12,23 +13,24 @@ const DONE = 'This phone approves for the box now.';
 type Reply = { readonly status: number; readonly json: unknown } | 'lost';
 
 interface Page {
-  /** Presses the button and waits until the page has said how it ended. */
-  press(): Promise<string>;
+  /** Presses the button (or the one of another route) and waits until the page has said how it ended. */
+  press(route?: '/recover/register'): Promise<string>;
   /** How many passkeys this phone has made. */
   readonly made: () => number;
-  /** The approver record the phone holds. */
+  /** The credential id of the approver the phone holds. */
   readonly held: () => unknown;
   readonly sent: readonly string[];
 }
 
 let pages = 0;
 
-async function openPage(t: TestContext, path: '/setup' | '/recover', box: (path: string) => Reply): Promise<Page> {
+/** Loads a fresh page (its memory is its own) on `phone`, whose storage lasts over a reload. */
+async function openPage(t: TestContext, path: '/setup' | '/recover', box: (path: string) => Reply, phone: NewPhone = defineNewPhone(t), phrase = 'blue kettle'): Promise<Page> {
   const elements = new Map(['go', 'status', 'code', 'phrase'].map((id) => [id, new FakeElement()] as const));
   const sent: string[] = [];
   define('document', { getElementById: (id: string) => elements.get(id) ?? null, createElement: (tag: string) => new FakeElement(tag) }, t);
   define('location', { hostname: 'box.example', hash: '', assign: () => undefined }, t);
-  const phone = defineNewPhone(t);
+  (elements.get('phrase') as FakeElement).value = phrase;
   const fetched = (target: string): Promise<unknown> => {
     sent.push(target);
     const reply = target.startsWith('/app/nonce') ? { status: 200, json: { nonce_b64: 'AAAA' } } : box(target);
@@ -38,13 +40,13 @@ async function openPage(t: TestContext, path: '/setup' | '/recover', box: (path:
   pages += 1;
   const { register } = (await import(`../src/web/register.js?page=${pages}`)) as { register: (path: string, button: string, done: string) => Promise<void> };
   return {
-    press: async () => {
-      await register(path, 'go', DONE);
+    press: async (route) => {
+      await register(route ?? path, 'go', route === undefined ? DONE : 'This phone waits for an approver.');
       assert.equal(elements.get('go')?.disabled, false, 'the button can be pressed again');
       return elements.get('status')?.textContent ?? '';
     },
     made: phone.made,
-    held: phone.held,
+    held: () => (phone.held() as { credentialId?: unknown } | undefined)?.credentialId,
     sent,
   };
 }
@@ -77,6 +79,42 @@ test('KBOX-49 while the box may still be taking the phone a press makes no new k
   t.mock.timers.tick(1_000);
   assert.equal(await page.press(), DONE);
   assert.equal(page.made(), 2);
+});
+
+test('KBOX-49 KBOX-20 a reload, or a tab the phone has thrown away, does not forget a lost answer: the accepted keys stay', async (t) => {
+  const phone = defineNewPhone(t);
+  const box = (target: string): Reply => (target === '/app/view' ? { status: 200, json: {} } : 'lost');
+  await (await openPage(t, '/recover', box, phone)).press();
+  const reloaded = await openPage(t, '/recover', box, phone);
+  assert.equal(await reloaded.press(), DONE);
+  assert.equal(phone.made(), 1);
+  // Settled: a recovery the owner starts later, for a reason of their own, registers anew.
+  const later = await openPage(t, '/recover', (target) => (target === '/recover' ? { status: 201, json: { approver_id: 'b' } } : { status: 200, json: {} }), phone);
+  assert.equal(await later.press(), DONE);
+  assert.equal(phone.made(), 2);
+});
+
+test('KBOX-20 after a lost recovery the other button replaces no keys either, and says what is true', async (t) => {
+  const page = await openPage(t, '/recover', (target) => (target === '/app/view' ? { status: 200, json: {} } : 'lost'));
+  await page.press();
+  const words = await page.press('/recover/register');
+  assert.match(words, /already approves for the box/);
+  assert.equal(page.made(), 1);
+});
+
+test('KBOX-49 a phrase the box would refuse is refused on the page, in words, before a passkey is made', async (t) => {
+  for (const phrase of ['', 'blå kittel', 'x'.repeat(65)]) {
+    const page = await openPage(t, '/setup', () => ({ status: 201, json: { approver_id: 'a' } }), defineNewPhone(t), phrase);
+    assert.match(await page.press(), /phrase.*a to z/i, JSON.stringify(phrase));
+    assert.equal(page.made(), 0);
+  }
+});
+
+test('KBOX-22 KBOX-49 a phone whose notification service the box does not know is set up, and told that it gets no notifications', async (t) => {
+  const page = await openPage(t, '/setup', () => ({ status: 201, json: { approver_id: 'a', notifications: 'refused' } }));
+  const words = await page.press();
+  assert.ok(words.startsWith(DONE), words);
+  assert.match(words, /notifications are off/i);
 });
 
 test('KBOX-49 with the connection still gone, or the box in trouble, a press after a lost answer changes nothing and says so', async (t) => {

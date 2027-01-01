@@ -11,7 +11,8 @@ import type { PushSubscriptionInput } from '../src/ports/push.ts';
 import { createPush } from '../src/shell/push.ts';
 import { openPrivateDatabase } from '../src/shell/private-db.ts';
 import { seededRandom, tempDir } from './kit/index.ts';
-import { approveWorld } from './support/approve-world.ts';
+import { softApprover } from './kit/approver.ts';
+import { RP, approveWorld, challenges, newApproverBody, wire } from './support/approve-world.ts';
 import type { World, WorldOptions } from './support/approve-world.ts';
 
 const rng = seededRandom(5);
@@ -52,6 +53,19 @@ test('KBOX-20 recovery removes every push subscription of the replaced approvers
   const recovered = await w.recover(subscription('recovery-phone'));
   assert.deepEqual(w.core.approvers.ids(), [recovered.approverId]);
   assert.deepEqual(endpointsOf(w), ['recovery-phone']);
+});
+
+test('KBOX-20 KBOX-22 a notification service the box does not know never fails a registration root has accepted: the phone approves, without notices, and is told so', async (t) => {
+  const { w } = await twoApprovers(t);
+  const phone = softApprover();
+  const n = await w.nonce('register');
+  const body = { code: w.recoveryCode(), approver: newApproverBody(phone), proof: wire(n, phone.prove(challenges.register(n), RP)), phrase: 'red kettle', subscription: { ...subscription('new-phone'), endpoint: 'https://push.unknown.example/new-phone' } };
+  const reply = await w.call('/recover', { json: body });
+  assert.equal(reply.status, 201, reply.body);
+  const answer = reply.json() as { approver_id: string; notifications?: string };
+  assert.equal(answer.notifications, 'refused');
+  assert.deepEqual(w.core.approvers.ids(), [answer.approver_id]);
+  assert.deepEqual(endpointsOf(w), []);
 });
 
 test('KBOX-20 a recovery whose new approver brings no subscription leaves no subscription behind', async (t) => {

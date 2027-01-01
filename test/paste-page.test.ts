@@ -2,6 +2,7 @@
 // only when the box held it; a refused value stays with its reason.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { define } from './support/fake-browser.ts';
 import { openPastePage, task } from './support/paste-page.ts';
 import type { Box, BoxReply, BoxRequest, PastePage } from './support/paste-page.ts';
 
@@ -88,4 +89,13 @@ test('KBOX-12 KBOX-69 a value refused duplicate reads "Already in the box: not a
   await one.click('send', 2);
   assert.equal(one.status(), WORDS);
   assert.equal(one.el('value').value, 'fake-value');
+});
+
+test('KBOX-12 KBOX-69 a connection that breaks on the paste page is said in the box\'s words, never the browser\'s, and the value stays', async (t) => {
+  const page = await openPastePage(t, () => ONE_TASK);
+  page.el('value').value = 'fake-value';
+  define('fetch', () => Promise.reject(new TypeError('Failed to fetch')), t);
+  await page.click('send', 0);
+  assert.match(page.status(), /No answer from the box/);
+  assert.equal(page.el('value').value, 'fake-value');
 });

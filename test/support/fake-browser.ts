@@ -73,8 +73,15 @@ export async function defineApprover(t: TestContext): Promise<void> {
   define('navigator', { credentials: { get: () => Promise.resolve({ response: { authenticatorData: bytes(37), clientDataJSON: bytes(8), signature: bytes(8) } }) } }, t);
 }
 
+export interface NewPhone {
+  /** How many passkeys it has made. */
+  readonly made: () => number;
+  /** The approver record in its storage. */
+  readonly held: () => unknown;
+}
+
 /** A phone that holds no approver yet: it makes passkeys and keeps the record a page puts into its storage. */
-export function defineNewPhone(t: TestContext): { readonly made: () => number; readonly held: () => unknown } {
+export function defineNewPhone(t: TestContext): NewPhone {
   let made = 0;
   let held: unknown;
   /** An IndexedDB request that succeeds with `result` in the next microtask. */
