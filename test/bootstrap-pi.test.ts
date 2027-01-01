@@ -522,7 +522,7 @@ test('KBOX-65 kb-firewall.service loads the file before the network, needs no de
 
 test('KBOX-65 chrony.conf has exactly three NTS servers and no plain source: no pool, no sourcedir, no leapsectz, and the NTS-only settings', () => {
   const conf = read('deploy/chrony.conf').split('\n').filter((l) => l.trim() !== '' && !l.startsWith('#'));
-  assert.deepEqual(conf.filter((l) => l.startsWith('server ')), ['server time.cloudflare.com iburst nts', 'server nts.netnod.se iburst nts', 'server ptbtime1.ptb.de iburst nts']);
+  assert.deepEqual(conf.filter((l) => l.startsWith('server ')), ['server time.cloudflare.com iburst nts', 'server nts.netnod.se iburst nts', 'server oregon.time.system76.com iburst nts']);
   assert.equal(conf.filter((l) => /^(pool|sourcedir|leapsectz|peer|refclock|confdir)\b/.test(l)).length, 0);
   for (const l of ['authselectmode require', 'minsources 2', 'nocerttimecheck 1', 'makestep 1 3']) assert.equal(conf.filter((c) => c === l).length, 1, l);
 });
