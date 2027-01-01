@@ -41,6 +41,13 @@ test('KBOX-45 no directory of the tmpfiles file is group-writable or world-acces
   }
 });
 
+test('KBOX-45 every path a unit may write exists before any unit starts: systemd refuses to start a unit whose ReadWritePaths is missing (226/NAMESPACE), as kb-install was on a first boot', () => {
+  const made = new Set([...parseTmpfiles(read('keybox-tmpfiles.conf')).map((l) => l.path), '/opt/keybox']); // the bootstrap's release step makes /opt/keybox
+  const wanted = readdirSync(deploy).filter((n) => n.endsWith('.service')).flatMap((n) => words(directives(read(n), 'Service').get('ReadWritePaths')).map((path) => ({ unit: n, path })));
+  assert.ok(wanted.length >= 8, 'the units were read');
+  assert.deepEqual(wanted.filter((w) => !made.has(w.path)), []);
+});
+
 test('KBOX-45 keybox.service and keyrelay.service carry the hardening directives, their own user, and only their own writable directories', () => {
   const core = read('keybox.service');
   const relay = read('keyrelay.service');
