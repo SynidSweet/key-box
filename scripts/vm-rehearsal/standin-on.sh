@@ -4,7 +4,7 @@
 set -eu
 DOMAIN=$1
 systemctl disable --now tailscaled.service
-systemctl mask --runtime tailscaled.service
+systemctl mask tailscaled.service   # for good: a mask in /run is gone after the power cut, and the two then fight over one socket
 [ -e /usr/bin/tailscale.real ] || mv /usr/bin/tailscale /usr/bin/tailscale.real
 printf '#!/bin/sh\n[ "$1" = status ] && exec cat /opt/kbh/status.json\nexit 0\n' > /usr/bin/tailscale
 chmod 0755 /usr/bin/tailscale
