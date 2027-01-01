@@ -231,7 +231,10 @@ esac`,
   systemctl: `echo "systemctl $*" >> "$EVENTS"
 mkdir -p "$DIR/mask"
 # As systemd 255 does: \`enable --now\` answers 0 although the unit's start failed; \`start\` answers 1.
-if [ "$1" = start ]; then case " $* " in *" \${FAKE_UNIT_FAILS:-no-unit} "*) echo "Job for $FAKE_UNIT_FAILS failed" >&2; exit 1;; esac; fi
+# FAKE_UNIT_FAILS_TIMES: how many starts fail before one goes well; without it every start fails.
+if [ "$1" = start ]; then case " $* " in *" \${FAKE_UNIT_FAILS:-no-unit} "*)
+  n=$(cat "$DIR/unit.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$DIR/unit.n"
+  if [ "$n" -lt "\${FAKE_UNIT_FAILS_TIMES:-1000}" ]; then echo "Job for $FAKE_UNIT_FAILS failed" >&2; exit 1; fi;; esac; fi
 case "$1" in
   mask) shift; for u in "$@"; do : > "$DIR/mask/$u"; done;;
   unmask) shift; for u in "$@"; do rm -f "$DIR/mask/$u"; done
@@ -573,6 +576,15 @@ for (const [what, env] of [
     assert.ok(!b.events.some((e) => /tailscale|chrony/.test(e)), b.events.join(' | '));
   });
 }
+
+test('KBOX-67 an installer that crashes at its first starts in the setup costs nothing: systemd starts it again by itself, and the setup asks again a little later', async (t) => {
+  const b = await bootstrap(t, { env: { FAKE_UNIT_FAILS: 'kb-install.service', FAKE_UNIT_FAILS_TIMES: '2' } });
+  assert.equal(b.status, 0, b.stderr);
+  assert.equal(b.file('var/lib/kb-bootstrap/stopped'), undefined);
+  const asked = b.events.flatMap((e, i) => (/^systemctl start .*kb-install\.service/.test(e) ? [i] : []));
+  assert.equal(asked.length, 3);
+  for (const i of asked.slice(0, 2)) assert.match(b.events[i + 1] ?? '', /^sleep /, 'it waits before it asks again');
+});
 
 test('KBOX-65 kb-firewall.service loads the file before the network, needs no default dependencies, and is wanted by sysinit.target', () => {
   const unit = read('deploy/kb-firewall.service');
