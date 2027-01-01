@@ -14,6 +14,6 @@ exec qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a53 -smp 4 -m 1024 -a
   -rtc "base=$RTC" -display none -serial file:/work/console.log -monitor unix:/work/mon,server,nowait -device virtio-gpu-pci \
   -drive file=disk.qcow2,if=virtio,format=qcow2 -drive file=seed.img,if=virtio,format=raw,readonly=on \
   -netdev user,id=lan -device virtio-net-pci,netdev=lan,mac=52:54:00:00:00:01,romfile= \
-  -netdev user,id=ts,net=100.101.0.0/24,restrict=on,hostfwd=tcp:127.0.0.1:9443-100.101.0.15:443,hostfwd=tcp:127.0.0.1:8443-100.101.0.15:8443 \
+  -netdev user,id=ts,net=100.101.0.0/24,restrict=on,hostfwd=tcp:0.0.0.0:9443-100.101.0.15:443,hostfwd=tcp:0.0.0.0:8443-100.101.0.15:8443 \
   -device virtio-net-pci,netdev=ts,mac=52:54:00:00:00:02,romfile= \
   -device virtio-serial-pci -chardev socket,path=/work/agent.sock,server=on,wait=off,id=kbh -device virtserialport,chardev=kbh,name=kbh

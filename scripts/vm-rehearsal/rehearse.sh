@@ -35,7 +35,7 @@ prepare() {
     printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "${name#*:}" > "$dir/r.ext"
     openssl x509 -req -in "$dir/r.csr" -CA "$dir/seed/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial -days 800 -extfile "$dir/r.ext" -out "$dir/${name%%:*}.crt" 2>/dev/null
   done
-  cp "$dir/box.crt" "$dir/box.key" "$HERE/agent.py" "$HERE/standin.py" "$dir/seed/"
+  cp "$dir/box.crt" "$dir/box.key" "$HERE/agent.py" "$HERE/standin.py" "$HERE/standin-on.sh" "$dir/seed/"
   : > "$dir/seed/local-source"
   cp "$HERE/guest-boothook.sh" "$dir/seed/vendor-data"
   printf 'instance-id: kb-vm-rehearsal\nlocal-hostname: keybox-vm\n' > "$dir/seed/meta-data"
@@ -59,7 +59,7 @@ case "${1:-}" in
   prepare) prepare "$2" "$(mkdir -p "$3" && readlink -f "$3")" ;;
   up)
     dir=$(readlink -f "$2"); fetch_image
-    docker run -d --name "$NAME" --cpus=6 --memory=3g --memory-swap=3g -v "$dir:/in:ro" -v "$HOME/.cache/key-box-vm/$IMAGE:/img/base.img:ro" \
+    docker run -d --name "$NAME" -p 127.0.0.1:9443:9443 -p 127.0.0.1:8443:8443 --cpus=6 --memory=3g --memory-swap=3g -v "$dir:/in:ro" -v "$HOME/.cache/key-box-vm/$IMAGE:/img/base.img:ro" \
       node:24 bash /in/inside.sh >/dev/null
     echo "container $NAME started; its log: docker logs $NAME" ;;
   g) docker exec "$NAME" python3 /in/guest.py "$2" ;;

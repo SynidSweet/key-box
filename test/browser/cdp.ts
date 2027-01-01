@@ -6,7 +6,8 @@ import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const CHROMIUM = '/home/petter/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome';
+/** The Playwright build on the workstation; another host names its own in KB_CHROMIUM. */
+export const CHROMIUM = process.env['KB_CHROMIUM'] ?? '/home/petter/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome';
 
 export interface CdpEvent {
   readonly method: string;

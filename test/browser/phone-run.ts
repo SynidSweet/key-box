@@ -23,7 +23,7 @@ interface Trouble {
   readonly text: string;
 }
 
-class Phone {
+export class Phone {
   readonly trouble: Trouble[] = [];
   readonly shots: { readonly file: string; readonly state: string; readonly overflowPx: number }[] = [];
   readonly #cdp: Cdp;

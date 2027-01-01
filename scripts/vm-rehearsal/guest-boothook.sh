@@ -8,7 +8,7 @@ mkdir -p /run/kbh /opt/kbh /boot/firmware
 mount -o ro LABEL=CIDATA /run/kbh 2>/dev/null || true
 [ -e /boot/firmware/config.txt ] || printf '[all]\narm_64bit=1\n[cm4]\ndtoverlay=dwc2,dr_mode=host\n' > /boot/firmware/config.txt
 [ -e /boot/firmware/cmdline.txt ] || printf 'console=serial0,115200 console=tty1 root=LABEL=writable rootfstype=ext4\n' > /boot/firmware/cmdline.txt
-cp /run/kbh/agent.py /run/kbh/standin.py /run/kbh/ca.crt /run/kbh/box.crt /run/kbh/box.key /opt/kbh/ 2>/dev/null
+cp /run/kbh/standin-on.sh /run/kbh/agent.py /run/kbh/standin.py /run/kbh/ca.crt /run/kbh/box.crt /run/kbh/box.key /opt/kbh/ 2>/dev/null
 if [ ! -e /usr/local/share/ca-certificates/kbh.crt ]; then
   cp /opt/kbh/ca.crt /usr/local/share/ca-certificates/kbh.crt
   update-ca-certificates >/dev/null 2>&1
