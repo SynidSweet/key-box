@@ -18,6 +18,7 @@ cat > /run/systemd/system/kbh-agent.service <<'U'
 [Unit]
 Description=vm-rehearsal agent (never on a real box)
 DefaultDependencies=no
+StartLimitIntervalSec=0
 [Service]
 ExecStart=/usr/bin/python3 /opt/kbh/agent.py
 Restart=always
