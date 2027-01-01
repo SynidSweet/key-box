@@ -246,7 +246,12 @@ esac`,
   setupcon: `echo "setupcon $*" >> "$EVENTS"`,
   sysctl: `echo "sysctl $*" >> "$EVENTS"`,
   id: `[ "$1" = ubuntu ] && [ -n "\${FAKE_UBUNTU:-}" ]`,
-  'kb-node': `echo "node $* KB_DOMAIN=\${KB_DOMAIN:-}" >> "$EVENTS"`,
+  // FAKE_NODE_ENDS: how its runs of FAKE_NODE_AT end, in order: a signal's name kills it, a number is its exit status; after them it answers 0.
+  'kb-node': `echo "node $* KB_DOMAIN=\${KB_DOMAIN:-}" >> "$EVENTS"
+case "$*" in *"\${FAKE_NODE_AT:-no-program}"*)
+  n=$(cat "$DIR/node.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$DIR/node.n"
+  set -- \${FAKE_NODE_ENDS:-}; [ "$n" -lt "$#" ] || exit 0; shift "$n"
+  case "$1" in [0-9]*) exit "$1";; *) kill -"$1" $$;; esac;; esac`,
 };
 
 const BASE_DIRS = ['boot/firmware', 'usr/sbin', 'etc/default', 'etc/sysctl.d', 'etc/apt/sources.list.d', 'etc/apt/apt.conf.d', 'usr/share/keyrings', 'etc/systemd', 'dev', 'root', 'var/lib'];
@@ -406,6 +411,36 @@ test('KBOX-48 a failing middle step writes "Key box setup stopped at: <step>" to
   assert.equal(b.events.includes('systemctl unmask chrony.service'), false, 'the trap leaves the chrony mask in place');
   assert.equal(b.events.some((x) => x.startsWith('systemctl enable kb-join')), false, 'nothing after the stop ran');
   assert.equal(b.file('var/lib/kb-bootstrap/enabled'), undefined);
+});
+
+for (const [program, step] of [['kb-bench.ts', 'measure'], ['kb-code.ts setup', 'join']] as const) {
+  const runs = (b: Boot): readonly string[] => b.events.filter((x) => x.startsWith('node ') && x.includes(program));
+
+  test(`KBOX-67 a crash of ${program} in the setup costs nothing: it is run again, with the box's name as before`, async (t) => {
+    const b = await bootstrap(t, { env: { FAKE_NODE_AT: program, FAKE_NODE_ENDS: 'SEGV ABRT' } });
+    assert.equal(b.status, 0, b.stderr);
+    assert.equal(b.file('var/lib/kb-bootstrap/stopped'), undefined);
+    assert.equal(runs(b).length, 3);
+    assert.equal(new Set(runs(b)).size, 1, 'every run has the same arguments and the same KB_DOMAIN');
+  });
+
+  test(`KBOX-67 ${program} that crashes three times stops the setup at ${step}, and one that ends by itself is not run again`, async (t) => {
+    const crashed = await bootstrap(t, { env: { FAKE_NODE_AT: program, FAKE_NODE_ENDS: 'SEGV SEGV SEGV' } });
+    assert.notEqual(crashed.status, 0);
+    assert.equal(runs(crashed).length, 3);
+    assert.ok((crashed.file('var/lib/kb-bootstrap/stopped') ?? '').startsWith(`Key box setup stopped at: ${step}.`));
+    const refused = await bootstrap(t, { env: { FAKE_NODE_AT: program, FAKE_NODE_ENDS: '1' } });
+    assert.notEqual(refused.status, 0);
+    assert.equal(runs(refused).length, 1);
+  });
+}
+
+test('KBOX-67 a setup that stops once the box starts by itself asks for the plug to be pulled, not for a new card; before that only a new card helps', async (t) => {
+  const late = await bootstrap(t, { env: { FAKE_NODE_AT: 'kb-code.ts setup', FAKE_NODE_ENDS: '1' } });
+  assert.match(late.console, /Key box setup stopped at: join\. Pull the plug and put it in again\.$/m);
+  assert.doesNotMatch(late.console, /Write the card again/);
+  const early = await bootstrap(t, { env: { FAKE_NODE_AT: 'kb-bench.ts', FAKE_NODE_ENDS: '1' } });
+  assert.match(early.console, /Key box setup stopped at: measure\. Write the card again\.$/m);
 });
 
 test('KBOX-48 a nftables file the check refuses stops the bootstrap before the firewall service is enabled', async (t) => {
