@@ -99,6 +99,13 @@ test('KBOX-65 apt waits up to 30 minutes for the package lock a first-boot apt-d
   assert.match(cloudInit, /  - path: \/etc\/apt\/apt\.conf\.d\/50keybox-lock\n    permissions: '0644'\n    content: \|\n      DPkg::Lock::Timeout "1800";\n/);
 });
 
+test('KBOX-48 a network hiccup does not cost a new card: apt and root\'s curl try a failed download again, by files cloud-init writes before runcmd; every checksum is still asked for after', () => {
+  assert.match(cloudInit, /  - path: \/etc\/apt\/apt\.conf\.d\/50keybox-lock\n(?:    .*\n)+?      Acquire::Retries "5";\n/);
+  const curlrc = /  - path: \/root\/\.curlrc\n    permissions: '0600'\n    content: \|\n((?:      .*\n)+)/.exec(cloudInit)?.[1] ?? '';
+  assert.deepEqual(curlrc.split('\n').map((l) => l.trim()).filter((l) => l !== ''), ['retry = 5', 'retry-delay = 10', 'retry-all-errors']);
+  assert.ok(at(/^curl .*codeload/) < at(/sha256sum -c$/) && at(/sha256sum -c$/) < at(/^\[ "\$H" = "\$KB_RELEASE" \]$/));
+});
+
 test('KBOX-65 step 4 installs unattended-upgrades and nftables and not chrony; chrony comes only with tailscale in step 6', () => {
   const step4 = at(/apt-get install -y unattended-upgrades nftables$/);
   assert.doesNotMatch(lines[step4] ?? '', /chrony/);
