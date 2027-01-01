@@ -325,6 +325,7 @@ outside the repo.
   blocks, so no phone could read either code; `ready` spoke before core and the relay had their sockets; the relay had no `/healthz`,
   so EVERY update was rolled back (`test/health-real-processes.test.ts` now asks both real programs; stand-ins had answered for them); and a
   phone whose setup answer got lost locked itself out at the second press (`test/register-page.test.ts`).
+  And one crash of `kb-join` at a boot left the box dead until its plug was pulled: the four boot programs now start again after a crash.
   Authorised S-795 edits, each a commit of its own: `test/bootstrap-pi.test.ts`, `test/bootstrap-text.test.ts`,
   `test/deploy-units.test.ts`, `test/kb-bench.test.ts`, `test/kb-join.test.ts`, `test/install-time-gate.test.ts` (new numbers and names).
 
