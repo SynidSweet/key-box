@@ -5,18 +5,22 @@ is left): this file and the code are the channels. REWRITE it (never append) whe
 
 ## Where things stand
 
-Release v2 is tag `v2` (`e1960a1`); main has moved on since: the journeys, the release download, `pending-watch`, `paste-guards`
-(revision 8), `google-jwks` (revision 9), every revision 6 pool unit (`spare-store` to `spare-daily`), and revision 10's tidy units and
-design notes (see Recent), spec revisions 6 to 10. Every spec unit is built; what is left is release v3 and `probe-rev6` (the owner)
-(Remaining 1). Release v2 has a live defect that v3 fixes: kb-bench's rehearsal check always failed (a fractional `spawnSync`
-timeout, T13), so a v2 first boot would record "rehearsal check failed". Release v2 is the box on a Raspberry Pi 3 B+
-(1 GB, arm64, Ubuntu Server 24.04 raspi image) reached over Tailscale at `keybox.tail09a879.ts.net`: phone pages on `https://<host>:8443`,
-machine API and relay on `https://<host>` (443). The owner has not done the first boot yet; nothing has run on the real Pi.
+Every spec unit is built, spec revisions 1 to 11. Revision 11 (2027-01-01) is the control program `scripts/kbox.ts`, the admin mark on
+`POST /api/keys`, newer pins, and everything a rehearsal WITH a network found (`scripts/vm-rehearsal/`, see Recent). Release v3 is the
+tree the owner installs; a release is a tag plus a GitHub release with the rendered `user-data`. What is left is under Remaining.
+
+**Never install release v2.** On every card its setup stops at "network" (tailscaled has no port), its square codes cannot be scanned,
+and every update is rolled back, because the relay had no answer to the installer's health question. v3 fixes all three.
+
+The box is a Raspberry Pi 3 B+ (1 GB, arm64, Ubuntu Server 24.04 raspi image) reached over Tailscale at `keybox.tail09a879.ts.net`:
+phone pages on `https://<host>:8443`, machine API and relay on `https://<host>` (443). The owner has not done the first boot yet;
+nothing has run on the real Pi.
 
 Release v2: tag `v2` is commit `e1960a1c8e17db1fbfb3816c86aa0e572b02b399`, content hash H `0c3e893542ec55a001be0fc6291a3075760cc8b814858e3bf0f6dbcf31fc8469`
 (563 files), time floor `1794761629`. The release asset `user-data` is `deploy/cloud-init.yaml` with five value lines filled
 (`scripts/render-user-data.ts`); H comes from `scripts/release-hash.sh`; `scripts/vm-acceptance.sh` booted that exact file twice in an offline
-VM, 9/9 checks passed. Release v1 (`f68e398`, Oracle era) is superseded. A new release repeats those three steps.
+VM, 9/9 checks passed. Release v1 (`f68e398`, Oracle era) is superseded. A new release repeats those three steps, and
+`scripts/vm-rehearsal/` after them: the offline VM cannot see what only a network shows.
 
 `src/main-core.ts`: `startCore(env, runtime)` (exported; `main()` is `startCore` plus SIGTERM/SIGINT) serves the machine API, the share
 file and, when `KB_DOMAIN` is set, the phone app, approvals, the real `TrustPort`, the update intake and rotation (key routes, paste,
@@ -42,7 +46,7 @@ recorded `failed` / `interrupted` with one `box.notice` and never re-run, except
 Spec: `docs/spec.md` (Revision 5 is the Pi and Tailscale move, KBOX-63..67; Revision 6 the spare key pool for Anthropic and Stripe,
 KBOX-68..74; Revision 7 the release asset host; Revision 8 the paste guards and watched pending values; Revision 9 the box key's JWKS
 upload to Google, which settles `google-jwks`; Revision 10 the tidy and design notes, amending existing rules, with its "Left for
-revision 11" subsection; units: the Build units table at
+revision 11" subsection, which is still open; Revision 11 the control program, the admin mark and the rehearsal's amendments; units: the Build units table at
 the end for the earlier revisions, and each later revision's own list in its section). Setup guide for the owner:
 `docs/setup-checklist.md`. The lane that built v2 (`api-keys-design`) handed over on 2026-11-17; its design
 (`briefs/pi-tailnet.spec.md`, cited by the spec as "design 3.x") and unit verdicts are in `/home/petter/.local/share/lanes/key-box/`,
@@ -51,11 +55,19 @@ outside the repo.
 ## Codebase map
 
 - Root: `package.json` (dev dependencies only: `typescript` 6.0.3, `@types/node` 24.19.2, exact; no runtime dependencies),
-  `tsconfig.json`, `runtime.lock` (Node 24.11.1 and Caddy 2.10.2 arm64 pins), `docs/spec.md`, `docs/setup-checklist.md`,
+  `tsconfig.json`, `runtime.lock` (Node 24.24.0 and Caddy 2.11.9 arm64 pins; `deploy/cloud-init.yaml` repeats them), `docs/spec.md`, `docs/setup-checklist.md`,
   `docs/probes/<id>.md` (one probe report per adapter), `loop/gate.sh` + `loop/probes/arch.sh`.
 - `scripts/` (release tooling, not in the running box): `release-hash.sh` (H of a commit as the bootstrap computes it, cross-checked with
   `src/pure/release-hash.ts`), `release-hash-tree.ts`, `render-user-data.ts` (cloud-init plus five values; `src/pure/release-userdata.ts`),
   `vm-acceptance.sh` (hermetic offline VM boot of a `user-data`, needs `/dev/kvm` and docker, about 20 minutes).
+- `scripts/kbox.ts` + `scripts/kbox/`: the control program, run on an agent machine. Verbs `connect`, `status`, `keys`, `add-key`, `grant`,
+  `propose`, `update [--wait]`, `drill` (makes an update that cannot start, for the rollback test), `help`. Its pass is
+  `~/.config/keybox/control` (`KBOX_HOME` moves it), its offline key list `keys.json` beside it. Exit 0 done, 1 refused or failed,
+  2 usage, 3 outcome not known. `scripts/` is not in `tsconfig.json`'s include: files there are type-checked through the tests that
+  import them, and `scripts/vm-rehearsal/walk.ts` by hand with a small tsconfig of its own.
+- `scripts/vm-rehearsal/`: the setup with a network on an emulated arm64 machine (docker, no kvm, about an hour). `rehearse.sh` prepares
+  and runs it; `standin.py` takes tailscaled's place behind the login code, which nobody scans; `walk.ts` then plays the owner's evening
+  (setup, control pass, a real update, a broken one, a power cut) with `phones.ts`: a real Chromium, or `--soft` without a browser.
 - `src/ports/` (interfaces of design 5.1): `vault`, `audit`, `meta` (+TokenStore), `events`, `private`, `clock`, `random`,
   `issuer` (Issuer, KeyLister with `listAt`, Verifier), `destination` (Destination, Redeployer, `DestinationKit`), `relay-profile`,
   `platform` (`PlatformEntry`: id, issuer, lister, relay or denyOnly, verifier, keyPageUrl, shape, destinations, `hosts`, `location`,
@@ -123,7 +135,7 @@ outside the repo.
 - `src/cli/` (root and boot-time programs, all run from `/opt/keybox/current` by source): `kb-install` (KBOX-6; refuses everything until the
   time gate file exists), `kb-code` (modes `setup`, `recovery`, `boot`; codes to tty1 only, address as text and QR), `kb-join` (KBOX-64:
   modes `join`, `ready`, `--self-check`: authenticated time, Tailscale join, name check, writes the time gate and the `join` facts; `ready`
-  waits for the certificate on :8443 and records start times and memory), `kb-bench` (first-start unit costs and update rehearsal).
+  waits for the certificate on :8443 and for both sockets, then records start times and memory), `kb-bench` (first-start unit costs and update rehearsal).
 - `src/platforms/`: `registry.ts` (`createRegistry(deps)`, one line per adapter; `createRelayRegistry` is kb-relay's; `REGISTRY` is the same
   list with the refusing client, still imported by `test/registry.test.ts`, `test/unverified-probes.test.ts`, `test/main-core.test.ts` and
   `test/delete-key.test.ts`) and one folder per adapter, each with an `unverified.json` (ids its probe report marks STILL UNVERIFIED):
@@ -151,7 +163,7 @@ outside the repo.
 - `deploy/`: services `keybox`, `keyrelay`, `caddy`, `kb-code`, `kb-install` (+ `.path`), `kb-join`, `kb-ready`, `kb-firewall`;
   `Caddyfile` (`{$KB_DOMAIN}:8443` pages to core, `{$KB_DOMAIN}:443` `/api/*` to core and `/r/*` to the relay; certificates through
   `get_certificate tailscale`); `keybox-nftables.nft` (own table `inet keybox`); `chrony.conf` (NTS only); `resolved-keybox.conf`;
-  `tailscaled.defaults`, `tailscale.sources`, `tailscale-archive-keyring.asc`; `keybox-tmpfiles.conf`; `runtime.config.json`
+  `chrony.defaults` (IPv4 only), `tailscaled.defaults`, `tailscale.sources`, `tailscale-archive-keyring.asc`; `keybox-tmpfiles.conf`; `runtime.config.json`
   (`console_device` `/dev/tty1`); `egress-hosts.json` (non-adapter hosts: the push services, `nodejs.org`, `github.com`);
   `cloud-init.yaml` (the Pi bootstrap: ssh purged, hardening, stage-0 time, apt over `https://ports.ubuntu.com`, release download and H
   check, firewall, chrony and tailscale, `kb-bench`, `kb-ready`, the setup code; each step writes `/var/lib/kb-bootstrap/step`).
@@ -160,7 +172,7 @@ outside the repo.
   `rotation-processes` as core and kb-relay processes; J4 `update-install`, installer logic without root; J5 `recovery`, J6 `share`, `process-split` is root-only); `test/contracts/` (one suite per port, run
   against the fake); `test/arch*` (architecture probe); `test/kit/` (shared helpers; add files, do not edit lines; it must not import
   `src/pure/{webauthn,cose,challenge}`); `test/support/*-world.ts` (`approveWorld`, `rotationWorld`, `routesWorld`, `shareWorld`,
-  `relay-world`, `install-world`, `delete-world`, `google-world`, `vercel-world`, `lend-world`, `spare-pool-world`, `box-key-world`,
+  `relay-world`, `install-world`, `delete-world`, `google-world`, `vercel-world`, `lend-world`, `spare-pool-world`, `kbox-box` (kbox against a real core), `box-key-world`,
   the box key over the real Google entry, shared by `box-key-publish` and `revoke-code`), `paste-page.ts` (loads `src/web/paste.js`
   fresh per case with a fake page) and `demo-pages.ts` (a real core, one URL
   printed per page state); `test/browser/phone-run.ts` + `cdp.ts` (NOT collected by the gate: real Chromium over CDP, a virtual
@@ -178,8 +190,7 @@ outside the repo.
    `spare-paste` (KBOX-69, the 17th kind `add_spares`, with `retire-rev6-pins` commit B) and `spare-take` (KBOX-71: a rotation of an
    admin paste-source key with a usable spare opens a plain approval and takes the spare, no paste) and `spare-inactive` (KBOX-72's
    settle job; ships off, all six probe ids UNVERIFIED), `spare-upkeep` and `spare-daily` (KBOX-73), and revision 10's tidy units.
-   Next: release v3 (the three release steps under "Where things stand"; v3 carries the T13 fix of v2's bench), then `probe-rev6`
-   (the owner, with the Anthropic admin key; inactive storage stays off until it passes). Every caller treats a `SpareControl` throw
+   Next, after the evening at the Pi: `probe-rev6` (the owner, with the Anthropic admin key; inactive storage stays off until it passes). Every caller treats a `SpareControl` throw
    as its own step failure. Known limits: `listAll` is all-or-nothing; a value retried after a failed submit that the box already
    holds is refused `duplicate`, and the page now says "Already in the box: not added again."; three narrow crash windows in the take are accepted (KBOX-71's review
    rulings: a lost `spare_dead` notice, a lost `spare.taken` audit row, the activation re-asks after a crash); the take's
@@ -209,15 +220,15 @@ outside the repo.
    - Low priority, for a later spec revision: the power-generator relay asks (that repo's `docs/planning/ai-relay-spec.md`, "What the
      key box is asked for"). The relays federate for Claude, OpenAI and Gemini; the box supplies only ElevenLabs keys into Secret
      Manager.
-3. After the owner's first boot: read `GET /api/bootstrap-facts` once (`bench`, `bench.over`; any `update.*` item over budget is settled
-   before any key is pasted), and confirm what only the real Pi shows: the Tailscale certificate through Caddy's `get_certificate
-   tailscale`, chrony NTS time from a cold clock and chrony held until then, the radios soft-blocked through `/sys/class/rfkill`,
-   config.txt's `[all]` lines, apt over `https://ports.ubuntu.com`, the setup QR on tty1. Then mission control sets `MC_KEYBOX_ORIGIN` and
-   each machine is enrolled with the owner's phone approval. No agent ever gets a login, root or console on the box.
-   Owner condition (2026-12-21): the Pi is not installed until updates reach it end to end, because a box holding keys is never connected
-   anywhere else. The box half is built (KBOX-6); the sender, mission control's `mctl keybox update <commit>` (its slice S-3091), is
-   built and approved there but not yet on mission control's main (checked 2026-12-23). Then: install with no keys, push one real
-   update and one broken update that rolls back, each approved on the phone; keys only after both work.
+3. The evening at the Pi, in this order: first boot, `kbox connect`, one real update, one broken update that rolls back, a power cut; each
+   update approved on the phone. No key goes in before all four have worked (the owner's condition of 2026-12-21: a box that holds keys is
+   never connected anywhere else). Then read `GET /api/bootstrap-facts` once (`bench`, `bench.over`; settle any `update.*` item over
+   budget before a key is pasted) and write here what the Pi showed. Only the real Pi shows: Tailscale's own certificate through Caddy's
+   `get_certificate tailscale`, the radios soft-blocked through `/sys/class/rfkill`, config.txt's `[all]` lines, a real memory card's
+   speed against the install limits, a real phone's passkey, and GitHub's download road. First key: OpenAI. No agent ever gets a login,
+   root or console on the box. Mission control's own sender (`mctl keybox update`, its S-3091) is not needed: `kbox` does it.
+   After that: counting tokens and a ceiling per key in the relay, the first update after the evening (wishes of the lane spending are in
+   `briefs/usage.notes.md`, outside the repo).
 4. Checked against the code (on `e1960a1` unless a line says otherwise):
    - `delete_key` executor: built (KBOX-62; `src/main-core.ts:232` wires it, `src/shell/rotation.ts:124` is the executor). Not open.
    - Journeys J1, J4 and the two-process J3: built 2026-12-19 (`test/journeys/admin-rotation`, `update-install`,
@@ -248,6 +259,10 @@ outside the repo.
 - Bootstrap facts are names and numbers, never a gate and never a secret; a missed budget is a fact (`bench.over`), not a stop.
 - No login anywhere: no sshd, no user, gettys masked; codes and QR codes go to tty1 only (KBOX-66). The box has no backup: a dead card
   means a new setup (spec Revision 5).
+- `enable --now` returns 0 when the unit fails to start (systemd 255, measured): the bootstrap starts what it depends on with `start`.
+- An install may take 290 s (copy 150, restart 30, self-check 30, health the rest); `deploy/kb-install.service` allows 300. Only a new card
+  changes that unit file, so the limits err on the long side. Measured under emulation: copy 51 s, self-check 10 s, peak 389 MB.
+- A master key takes neither the admin mark nor a machine label (`mark_on_master`, `label_on_master`).
 - Control enrol window per label only: not built, accepted residual (orchestrator, 2026-11-11). The fix would make the owner copy a hash
   off a machine and buys nothing under S-717 (relay passes are not pinned and every machine is agent-controlled).
 - Rotation is opened only with the approval half (`KB_DOMAIN` set); a box with no domain has no key, rotation or paste route. The approval
@@ -298,6 +313,16 @@ outside the repo.
 - Stacked units: gate each on the one below it (`LOOP_BASE_COMMIT` = the lower unit's tip), so each gate's suite runs the tree that lands.
 
 ## Recent
+
+- Revision 11 (`cbb22b8`.., 2027-01-01). `kbox` and the admin mark; the phone names the machine a new key is for and lists the pastes that
+  wait; Node 24.24.0 and Caddy 2.11.9 (the earlier pins had published holes); the guide says v3. Then the rehearsal with a network, which
+  found, each fixed test first: tailscaled ended at once without `PORT`; a firewall that failed to load went unnoticed; kb-install could
+  not start before core's staging folder existed; a login prompt stood on tty1 until the first restart; the install limits were too tight;
+  one of three time servers hardly answers and IPv6 stalled another (now System76, IPv4 only); Ubuntu's console font cannot draw half
+  blocks, so no phone could read either code; `ready` spoke before core and the relay had their sockets; and the relay had no `/healthz`,
+  so EVERY update was rolled back (`test/health-real-processes.test.ts` now asks both real programs; stand-ins had answered for them).
+  Authorised S-795 edits, each a commit of its own: `test/bootstrap-pi.test.ts`, `test/bootstrap-text.test.ts`,
+  `test/deploy-units.test.ts`, `test/kb-bench.test.ts`, `test/kb-join.test.ts`, `test/install-time-gate.test.ts` (new numbers and names).
 
 - Revision 10 (`086f121`..`094bfe3`, 2026-12-23): the spec text and README (`086f121`, `c1126c3`), then eight units, each gated
   on the one below: `verifier-ask` (T6), `tidy-small` (T5 `boxMade` gone, T10 `box_key_publisher_alone` and the one identity
