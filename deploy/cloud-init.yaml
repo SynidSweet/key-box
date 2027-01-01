@@ -94,6 +94,11 @@ runcmd:
     passwd -l root
     apt-get purge -y snapd
     systemctl mask getty@tty1.service autovt@tty1.service serial-getty@ttyS0.service
+    # With Bluetooth off (below) the Pi's serial port is ttyAMA0. A mask does not stop a prompt that already runs: stop them, and wipe
+    # the one on the screen (seen in the rehearsal: "login:" stood on tty1 until the first restart).
+    systemctl mask serial-getty@ttyAMA0.service
+    systemctl stop 'getty@*.service' 'serial-getty@*.service'
+    printf '\033c' >> "$K/dev/tty1"
     # The raspi image has no rfkill program: soft-block Wi-Fi and Bluetooth through sysfs. No such entry means nothing to do; a
     # failed write stops the bootstrap (set -eu and the trap).
     for r in "$K"/sys/class/rfkill/rfkill*; do
