@@ -301,6 +301,17 @@ test('KBOX-48 a run stuck at the stage-0 time wait has already hardened the imag
   assert.ok(!b.events.some((e) => /^apt-get (-y )?(update|upgrade|install)\b/.test(e)), 'nothing fetched');
 });
 
+test('KBOX-66 no login prompt outlives the hardening: those already running are stopped, the Pi\'s other serial name is masked too, and the screen is wiped before the first line that stays', async (t) => {
+  const b = await bootstrap(t);
+  assert.equal(b.status, 0, b.stderr);
+  const masked = b.events.indexOf('systemctl mask serial-getty@ttyAMA0.service');
+  const stopped = b.events.indexOf('systemctl stop getty@*.service serial-getty@*.service');
+  assert.ok(masked >= 0 && stopped > masked, b.events.join(' | '));
+  assert.ok(stopped < b.events.indexOf('timedatectl show -p NTPSynchronized --value'), 'before the wait for the time, which can last');
+  const wiped = b.console.indexOf('\x1bc');
+  assert.ok(wiped >= 0 && wiped < b.console.indexOf('Key box setup, 1 of 5'), 'the prompt is wiped off the screen');
+});
+
 test('KBOX-65 a whole run holds chrony masked through the install and unmasks it only after the NTS-only file is copied over the package\'s', async (t) => {
   const b = await bootstrap(t);
   assert.equal(b.status, 0, b.stderr);
