@@ -69,3 +69,14 @@ test('KBOX-12 the paste page of a marked key says the same sentence', async (t) 
   assert.equal(page.status, 200, page.body);
   assert.ok((page.json() as { lines: string[] }).lines.includes(SENTENCE), page.body);
 });
+
+test('KBOX-34 mark_admin on a scope the adapter classes master is mark_on_master and nothing is opened', async (t) => {
+  const w = await routesWorld(t);
+  for (const platform of ['fake', PASTE_PLATFORM]) {
+    const reply = await w.api('/api/keys', { json: body({ platform, scope: { items: ['master'] }, mark_admin: true }) });
+    assert.equal(reply.status, 422, reply.body);
+    assert.equal((reply.json() as { error: { detail: { code: string } } }).error.detail.code, 'mark_on_master');
+    assert.equal((await w.call('/app/pastes', { cookie: await w.view() })).body, '{"pastes":[]}');
+  }
+  assert.equal((await w.queue()).length, 0);
+});

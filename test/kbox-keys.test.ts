@@ -81,3 +81,10 @@ test('add-key --label for a master key says in plain words that a master is lent
   assert.equal(done.status, 1);
   assert.match(done.stderr, /label_on_master.*never lent.*leave out --label/);
 });
+
+test('add-key --admin for a master key says in plain words to leave out --admin', async (t) => {
+  const { kbox } = await connected(t);
+  const done = await kbox(...ADD, '--scope', 'master', '--admin');
+  assert.equal(done.status, 1);
+  assert.match(done.stderr, /mark_on_master.*never lent.*leave out --admin/);
+});
