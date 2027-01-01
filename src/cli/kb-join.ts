@@ -22,6 +22,9 @@ const LINE_START = '\r\x1b[2K';
 const POLL_MS = 5_000;
 const WRONG_NAME_RECHECK_MS = 30_000;
 const NO_LOGIN_MS = 60_000;
+/** How often, and how many times at most, `ready` looks for the sockets of core and the relay once the web server answers. */
+const SOCKETS_MS = 10_000;
+const SOCKETS_LOOKS = 3;
 const SOURCES = 3;
 const HTTPS_PORT = 8443;
 const UP_ARGS = ['up', '--qr', '--hostname=keybox', '--advertise-tags=tag:keybox', '--ssh=false', '--accept-dns=false', '--accept-routes=false'] as const;
@@ -315,6 +318,12 @@ export async function runReady(deps: ReadyDeps): Promise<number> {
     screen.status("Key box, step 4 of 4: waiting for its certificate (if this lasts over 10 minutes: HTTPS must be on in Tailscale's DNS page)");
     if (await deps.tlsOk()) break;
     await deps.wait(POLL_MS);
+  }
+  // Caddy answers some seconds before core and the relay do: the page behind the setup code would be an error, and their start times
+  // unknown. The wait is bounded: a unit that never comes up is recorded as null and is its own unit's failure to show.
+  for (let looks = 0; looks < SOCKETS_LOOKS && ![deps.coreSocket, deps.relaySocket].every((path) => Number.isFinite(deps.socketBornMs(path))); looks += 1) {
+    screen.status('Key box, step 4 of 4: starting');
+    await deps.wait(SOCKETS_MS);
   }
   const core = startMs(deps, 'keybox.service', deps.coreSocket);
   const relay = startMs(deps, 'keyrelay.service', deps.relaySocket);
