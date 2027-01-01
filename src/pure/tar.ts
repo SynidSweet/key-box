@@ -2,7 +2,7 @@
 // files and directories only, one pax global header first (how `git archive` writes the commit id) accepted and ignored,
 // every other extended header, link, device and FIFO refused, and the name and size rules of release-hash.ts applied.
 // Every refusal is one fixed code; nothing of the input is quoted.
-import { RELEASE_LIMITS, checkPath } from './release-hash.ts';
+import { RELEASE_LIMITS, checkPath, fileSha256, releaseHash } from './release-hash.ts';
 
 export type TarEntry =
   | { readonly kind: 'file'; readonly path: string; readonly executable: boolean; readonly bytes: Uint8Array }
@@ -11,6 +11,10 @@ export type TarEntry =
 export type TarRefusal = 'truncated' | 'bad_header' | 'entry_type' | 'extended_header' | 'name' | 'duplicate' | 'too_many' | 'too_large';
 
 export type TarParse = { readonly ok: true; readonly entries: readonly TarEntry[] } | { readonly ok: false; readonly code: TarRefusal };
+
+/** H of a parsed bundle: its files, by path, execute bit and bytes. The box's intake and `kbox update` both take it from here. */
+export const releaseHashOf = (entries: readonly TarEntry[]): string =>
+  releaseHash(entries.flatMap((e) => (e.kind === 'file' ? [{ path: e.path, executable: e.executable, sha256: fileSha256(e.bytes) }] : [])));
 
 export const BLOCK = 512;
 export const MAGIC = [0x75, 0x73, 0x74, 0x61, 0x72]; // "ustar"

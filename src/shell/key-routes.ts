@@ -48,12 +48,12 @@ interface KeyRequest {
   readonly rotateEveryDays: number | undefined;
 }
 
-/** `{platform, name, projects, scope, location?, label?, destinations?, rotate_every_days?}`, closed. Members are checked by the action parser. */
+/** `{platform, name, projects, scope, location?, label?, destinations?, rotate_every_days?, mark_admin?}`, closed. Members are checked by the action parser (`mark_admin` is only ever `true`). */
 function parseKeyRequest(raw: unknown): Parsed<KeyRequest> {
-  if (!isRecord(raw) || !only(raw, ['platform', 'name', 'projects', 'scope'], ['location', 'label', 'destinations', 'rotate_every_days'])) return { ok: false };
-  const { platform, name, projects, scope, location, label } = raw;
+  if (!isRecord(raw) || !only(raw, ['platform', 'name', 'projects', 'scope'], ['location', 'label', 'destinations', 'rotate_every_days', 'mark_admin'])) return { ok: false };
+  const { platform, name, projects, scope, location, label, mark_admin } = raw;
   if (typeof name !== 'string' || !ENV_KEY_NAME.test(name)) return { ok: false };
-  const action = parseAction({ kind: 'add_key', platform, name, projects, scope, ...(location === undefined ? {} : { location }), ...(label === undefined ? {} : { label }) });
+  const action = parseAction({ kind: 'add_key', platform, name, projects, scope, ...(location === undefined ? {} : { location }), ...(label === undefined ? {} : { label }), ...(mark_admin === undefined ? {} : { mark_admin }) });
   if (!action.ok || action.value.kind !== 'add_key') return { ok: false };
   const listed = raw['destinations'];
   const destinations: Destination[] = [];

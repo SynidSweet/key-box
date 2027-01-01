@@ -859,7 +859,7 @@ The first rotation on the real project is the check. A wrong call shape fails cl
 
 ## Revision 10 (tidy and design notes)
 
-Revisions 6 to 9 are built on main. This revision records the tidy work and three design notes that follow from them. It adds no new requirement number: it amends existing requirements (some only as notes, others with changed behaviour), and each amendment below is marked "Amended in revision 10" at the rule's own place. The Secret Manager destination's `remove` is left as it is, and revision 11 takes it up (the last subsection).
+Revisions 6 to 9 are built on main. This revision records the tidy work and three design notes that follow from them. It adds no new requirement number: it amends existing requirements (some only as notes, others with changed behaviour), and each amendment below is marked "Amended in revision 10" at the rule's own place. The Secret Manager destination's `remove` is left as it is, and a later revision takes it up (the last subsection).
 
 **Amendments, each also marked "Amended in revision 10" at the rule's own place.**
 
@@ -936,9 +936,9 @@ A pasted value refused `duplicate` reads "Already in the box: not added again." 
 - `KBOX-30`: "**Amended in revision 10:** `GET /api/meta` lists each key's live generations. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-30`."
 - `KBOX-6`: "**Amended in revision 10:** kb-install's budgets run on one steady clock, and bounded unit calls round their timeout up. See "Revision 10 (tidy and design notes)", Amendments, row `KBOX-6`."
 
-**Left for revision 11.**
+**Left for a later revision.**
 
-The Secret Manager destination's `remove` still answers `remove_unsupported`, so a create run whose rollback must remove a Secret Manager push holds. It is retried with backoff and is never counted as rolled back. Revision 11, with power-generator's relay asks (the destination's only user), decides:
+The Secret Manager destination's `remove` still answers `remove_unsupported`, so a create run whose rollback must remove a Secret Manager push holds. It is retried with backoff and is never counted as rolled back. A later revision, with power-generator's relay asks (the destination's only user), decides:
 1. The rule a destination's remove follows. Today it is only the port's comment, "absent counts as done", and no rule in this spec states it.
 2. Which versions are removed. A run pushes again on every pass and on a resume, and the receipt keeps only the last version, so destroying the receipt's version can leave an earlier copy of the value stored.
 3. Destroy or disable. Disable leaves the payload readable again by whoever re-enables it. Destroy cannot be undone.
@@ -946,6 +946,29 @@ The Secret Manager destination's `remove` still answers `remove_unsupported`, so
 5. The permissions the box's token needs (destroying and reading versions), and the fixed code a token without them answers.
 6. The owner's way out of a run held today, and the case of a push whose outcome was unknown (no version recorded).
 
+
+## Revision 11 (the control program and the admin mark)
+
+A key that programs on a machine use through the relay has to be an admin key (`KBOX-3`), and until now only a platform's classification could make one: `POST /api/keys` refused the mark that `KBOX-53`'s `add_key` already carries. This revision lets the route take it, and says so on the phone. It also records that the program which calls the machine API now lives in this repository. It adds no new requirement number: it amends existing requirements, and each amendment below is marked "Amended in revision 11" at the rule's own place.
+
+**Amendments, each also marked "Amended in revision 11" at the rule's own place.**
+
+**`KBOX-34`, `mark_admin` on `POST /api/keys`.**
+
+The body becomes `{platform, name, projects, scope, location?, label?, destinations?, rotate_every_days?, mark_admin?}`. `mark_admin` is only ever `true`; any other value is `bad_request`. It is the `add_key` action's member of the same name, so the class, the approval, the stored mark and the action digest follow from `KBOX-15`, `KBOX-53` and `KBOX-9`: on a platform with an issuer a marked key is answered `202 {keyref, class, approval_id}` and nothing is made before the approval; on a paste-source platform it opens a paste task. The mark only raises: a master result stays master.
+
+**"Fixed words on the box's pages", the mark.**
+
+The page of an `add_key` that carries the mark, on the approval page and on the paste page alike, says: "It is kept as an admin key: every change to it asks you, and a machine you allow can use it through the box without seeing it."
+
+**The control program (a note; no rule for the box).**
+
+`scripts/kbox.ts` runs on a workstation, never on the box, and calls the routes of scope `control` (`KBOX-29` to `KBOX-31`, `KBOX-34`, `KBOX-53`, and `POST /api/updates` of `KBOX-6`). It holds its pass in a file only its user can read.
+
+**Marker lines.** Each marker is placed at the end of its rule, or at the end of the line it amends.
+
+- `KBOX-34`: "**Amended in revision 11:** `POST /api/keys` takes `mark_admin`. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-34`."
+- "Fixed words on the box's pages": "**Amended in revision 11:** the page of a marked `add_key` says it is kept as an admin key. See "Revision 11 (the control program and the admin mark)", Amendments, row "Fixed words on the box's pages"."
 
 ## In plain words
 
@@ -1596,6 +1619,8 @@ Test (`test/key-routes.test.ts`): each route's response shape pinned; the three 
 
 **Amended in revision 6:** see "Revision 6 (the spare key pool)", Amendments, row `KBOX-34`.
 
+**Amended in revision 11:** `POST /api/keys` takes `mark_admin`. See "Revision 11 (the control program and the admin mark)", Amendments, row `KBOX-34`.
+
 **`KBOX-57` Placement: one stored location per key.** Source: design §5.1, §5.4; decided 2026-11-12. A key's location is where its platform holds it: `{region?, project?}`, platform names only. Each registry entry declares the fields it uses (`location`), each with a full-match pattern, the classes that must name it, and whether it names an upstream host; an entry that declares none takes no location. The location enters only as the `location` member of `POST /api/keys` and of the `add_key` action (`KBOX-53`); it is refused at proposal (`rejected`) when it names a field the entry does not declare (`location_field_unknown`), a value its pattern refuses (`location_bad_value`), or lacks a field the key's class must name (`location_missing`), and a scope item `region:…` or `project:…` on an entry that declares that field is refused (`location_in_scope`), so placement has one source. A location never lowers a class (`KBOX-15`).
 **Masters.** A platform's master for a key is the one row that: is master class on that platform; has a current generation the vault lends; has a stored location naming no field that the key's location lacks or names differently (an empty stored location covers every place); is master by its own `classify(scope, stored location)` (a row raised to master only by the `KBOX-15` floor, such as a Vercel project token, is no master); and, for each scope-item prefix in the entry's `masterItems` (Vercel `team:`), carries the same items with that prefix as the key. `projects` and row order never take part. Where a proposal needs the master (a key the issuer creates by run, or an entry with a `locationProver`), none is `rejected` (`no_master`) and two or more are `rejected` (`master_ambiguous`) before anything is proposed or opened; a run step that finds none or two fails with that code (`KBOX-17` rollback, one notice). The prover and the issuer get the master from this one rule. A key with an open delete run is no candidate (`KBOX-62`).
 **Proof.** A field that names a host (Supabase `project`) is proven before the proposal is made: the entry's `locationProver` asks the platform, with that master, whether it can see that place; `unseen` is `rejected` (`location_unknown`); any other answer (Supabase 401, 5xx) or a failed call throws and the proposal is `unavailable`. The phone page of the `add_key` approval and of its paste task shows the location in the box's words; it is part of the action digest (`KBOX-9`).
@@ -1895,6 +1920,8 @@ Pinned in `src/pure/words.ts` and tested (`KBOX-8`): the update sentence of `KBO
 not stop an approved update that is malicious." (`KBOX-46`); the two recovery cases (`KBOX-20`); "Apps still holding the old key fail until they redeploy.", "Machines granted it lose relay use, and the leak check on your workstations stops looking for its value. Its allow rules are kept." and "It stays an admin key." (`KBOX-60`); "Let the relay pass every request the <platform> profile allows with the key <keyref>." (`KBOX-61`); the six deletion page lines and the push lines A and B (`KBOX-62`).
 
 **Amended in revision 10:** a pasted value refused `duplicate` reads "Already in the box: not added again." on the paste page. See "Revision 10 (tidy and design notes)", Amendments, row "Fixed words on the box's pages".
+
+**Amended in revision 11:** the page of a marked `add_key` says it is kept as an admin key. See "Revision 11 (the control program and the admin mark)", Amendments, row "Fixed words on the box's pages".
 
 ## Journeys (one smoke test per journey, test-doctrine section 5)
 
