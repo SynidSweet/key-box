@@ -72,3 +72,35 @@ export async function defineApprover(t: TestContext): Promise<void> {
   define('indexedDB', indexedDbHolding({ credentialId: 'AAAA', deviceKey: pair.privateKey }), t);
   define('navigator', { credentials: { get: () => Promise.resolve({ response: { authenticatorData: bytes(37), clientDataJSON: bytes(8), signature: bytes(8) } }) } }, t);
 }
+
+/** A phone that holds no approver yet: it makes passkeys and keeps the record a page puts into its storage. */
+export function defineNewPhone(t: TestContext): { readonly made: () => number; readonly held: () => unknown } {
+  let made = 0;
+  let held: unknown;
+  /** An IndexedDB request that succeeds with `result` in the next microtask. */
+  const done = (result: unknown): object => {
+    const request = { result, error: null, onsuccess: null as (() => void) | null, onerror: null, onupgradeneeded: null };
+    queueMicrotask(() => request.onsuccess?.());
+    return request;
+  };
+  const store = {
+    get: () => done(held),
+    put: (value: unknown) => {
+      held = value;
+      return done(undefined);
+    },
+  };
+  define('indexedDB', { open: () => done({ transaction: () => ({ objectStore: () => store }) }) }, t);
+  const create = (): Promise<unknown> => {
+    made += 1;
+    // rpIdHash(32) flags(1, attested) counter(4) aaguid(16) length(2) credential id(16) COSE key(77)
+    const data = new Uint8Array(37 + 16 + 2 + 16 + 77);
+    data[32] = 0x45;
+    data[54] = 16;
+    data.fill(made, 55, 71);
+    return Promise.resolve({ response: { getAuthenticatorData: () => data.buffer } });
+  };
+  const get = (): Promise<unknown> => Promise.resolve({ response: { authenticatorData: bytes(37), clientDataJSON: bytes(8), signature: bytes(8) } });
+  define('navigator', { credentials: { create, get } }, t);
+  return { made: () => made, held: () => held };
+}
