@@ -15,7 +15,7 @@
  * @typedef {{ subscribe(o: { userVisibleOnly: true, applicationServerKey: Uint8Array<ArrayBuffer> }): Promise<{ toJSON(): unknown }> }} PushManager
  * @typedef {{ credentials: { create(o: { publicKey: object }): Promise<unknown>, get(o: { publicKey: object }): Promise<unknown> },
  *   serviceWorker?: { register(url: string): Promise<unknown>, ready: Promise<{ pushManager?: PushManager }> } }} BrowserNavigator
- * @typedef {{ document: BrowserDocument, navigator: BrowserNavigator, indexedDB: IdbFactory, location: { hostname: string, hash: string } }} Browser
+ * @typedef {{ document: BrowserDocument, navigator: BrowserNavigator, indexedDB: IdbFactory, location: { hostname: string, hash: string, assign(url: string): void } }} Browser
  */
 
 /** The browser's globals under the types above. The one place the page's code meets the untyped runtime. */
