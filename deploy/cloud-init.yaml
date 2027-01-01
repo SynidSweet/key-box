@@ -131,11 +131,11 @@ runcmd:
     mkdir -p "$K/etc/systemd/system.conf.d"
     printf '[Manager]\nShowStatus=no\n' > "$K/etc/systemd/system.conf.d/60-keybox.conf"
   # Both square codes are drawn with half blocks, which Ubuntu's own console font lacks (it showed diamonds in the rehearsal). This font
-  # has them, and its letters can be read from a chair. setfont for this start, setupcon for every later one.
+  # has them, and its letters can be read from a chair. setfont for this start, setupcon for every later
+  # one; not with FONT=, which setupcon writes twice into its boot script, and setfont then refuses it.
   - |
-    F=FullGreek-Terminus24x12.psf.gz
-    printf 'ACTIVE_CONSOLES="/dev/tty[1-6]"\nCHARMAP="UTF-8"\nFONT="%s"\nVIDEOMODE=\n' "$F" > "$K/etc/default/console-setup"
-    setfont -C "$K/dev/tty1" "/usr/share/consolefonts/$F"
+    printf '%s\n' 'ACTIVE_CONSOLES="/dev/tty[1-6]"' 'CHARMAP="UTF-8"' 'CODESET="FullGreek"' 'FONTFACE="Terminus"' 'FONTSIZE="12x24"' 'VIDEOMODE=' > "$K/etc/default/console-setup"
+    setfont -C "$K/dev/tty1" /usr/share/consolefonts/FullGreek-Terminus24x12.psf.gz
     setupcon --save-only --force
   # Stage-0 time (M-G): the image's timesyncd gives a first plain time. Wait, with no deadline, for a sync that is at least the floor,
   # then stop timesyncd at once: from here only elapsed time moves the clock until chrony's first NTS update. This comes before any

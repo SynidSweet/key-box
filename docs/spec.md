@@ -985,7 +985,7 @@ Caddy answers some seconds before core and the relay have their sockets, so `kb-
 
 **`KBOX-66`, a font that can draw the codes.**
 
-Both square codes are drawn with half blocks (U+2580, U+2584, U+2588). The console font Ubuntu sets, `Uni2-Fixed16`, lacks the first two and shows a diamond for each, so no phone could read either code (seen in the emulated machine; a code reader found nothing in the picture). The bootstrap sets `FullGreek-Terminus24x12`, which has them and is half as large again, for the running console and, in `/etc/default/console-setup`, for every later start.
+Both square codes are drawn with half blocks (U+2580, U+2584, U+2588). The console font Ubuntu sets, `Uni2-Fixed16`, lacks the first two and shows a diamond for each, so no phone could read either code (seen in the emulated machine; a code reader found nothing in the picture). The bootstrap sets `FullGreek-Terminus24x12`, which has them and is half as large again, for the running console and, in `/etc/default/console-setup`, for every later start. There it is named by `CODESET`, `FONTFACE` and `FONTSIZE`: with `FONT` setupcon writes it twice into its boot script, which then fails, and the recovery code after a restart was diamonds again.
 
 **`KBOX-66`, no login prompt on a first boot.**
 
