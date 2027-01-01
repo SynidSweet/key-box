@@ -218,12 +218,14 @@ case " $* " in
 esac`,
   systemctl: `echo "systemctl $*" >> "$EVENTS"
 mkdir -p "$DIR/mask"
+# As systemd 255 does: \`enable --now\` answers 0 although the unit's start failed; \`start\` answers 1.
+if [ "$1" = start ]; then case " $* " in *" \${FAKE_UNIT_FAILS:-no-unit} "*) echo "Job for $FAKE_UNIT_FAILS failed" >&2; exit 1;; esac; fi
 case "$1" in
   mask) shift; for u in "$@"; do : > "$DIR/mask/$u"; done;;
   unmask) shift; for u in "$@"; do rm -f "$DIR/mask/$u"; done
     if grep -q ' nts$' "$KB_FS_ROOT/etc/chrony/chrony.conf" 2>/dev/null; then echo "state at unmask: chrony.conf is NTS only" >> "$EVENTS"; else echo "state at unmask: chrony.conf is not NTS only" >> "$EVENTS"; fi;;
 esac`,
-  nft: `echo "nft $*" >> "$EVENTS"; [ -z "\${FAKE_NFT_FAIL:-}" ] || { echo "nft: syntax error" >&2; exit 1; }`,
+  nft: `echo "nft $*" >> "$EVENTS"; if [ "$1" = list ] && [ -n "\${FAKE_NFT_EMPTY:-}" ]; then echo "No such file or directory" >&2; exit 1; fi; [ -z "\${FAKE_NFT_FAIL:-}" ] || { echo "nft: syntax error" >&2; exit 1; }`,
   userdel: `echo "userdel $*" >> "$EVENTS"`,
   passwd: `echo "passwd $*" >> "$EVENTS"`,
   rfkill: `echo "rfkill $*" >> "$EVENTS"`,
@@ -488,6 +490,20 @@ test('KBOX-65 the real nft loads the firewall file twice in a throwaway network 
   writeFileSync(join(dir, 'broken.nft'), read('deploy/keybox-nftables.nft').replace('policy drop;', 'policy dorp;'));
   assert.notEqual(runShell(`unshare -Urn nft -c -f "${join(dir, 'broken.nft')}"`, dir).status, 0, 'the check is not vacuous');
 });
+
+for (const [what, env] of [
+  ['the firewall unit fails to start', { FAKE_UNIT_FAILS: 'kb-firewall.service' }],
+  ['the installer fails to start', { FAKE_UNIT_FAILS: 'kb-install.service' }],
+  ['the firewall unit answers well and its table is not there', { FAKE_NFT_EMPTY: '1' }],
+] as const) {
+  test(`KBOX-65 the bootstrap stops at the firewall when ${what}: no time daemon and no Tailscale on a box without it`, async (t) => {
+    const b = await bootstrap(t, { env });
+    assert.notEqual(b.status, 0);
+    assert.match(b.file('var/lib/kb-bootstrap/stopped') ?? '', /stopped at: firewall/);
+    assert.ok(b.events.includes('systemctl enable --now kb-firewall.service kb-install.path kb-install.service'));
+    assert.ok(!b.events.some((e) => /tailscale|chrony/.test(e)), b.events.join(' | '));
+  });
+}
 
 test('KBOX-65 kb-firewall.service loads the file before the network, needs no default dependencies, and is wanted by sysinit.target', () => {
   const unit = read('deploy/kb-firewall.service');
