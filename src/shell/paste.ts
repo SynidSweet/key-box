@@ -296,6 +296,8 @@ export function createPaste(deps: PasteDeps): Paste {
     }
     const key = { ...newKeyOf(action, deps.source), ...verifyHint };
     const created = await deps.orchestrator.create(key, bytes);
+    // KBOX-34: the machine the action names is granted, as the approval path does it: the paste over that action is its approval.
+    if (action.label !== undefined) deps.meta.putGrant(key.keyref, action.label);
     if (created.status !== 'works') throw rejected('check_failed');
     return key.keyref;
   }

@@ -25,6 +25,7 @@ const NEXT: Readonly<Record<string, string>> = {
   key_exists: 'a key of this name is there already; see `kbox status`',
   run_exists: 'a change of this key is still running; see `kbox status` and try again later',
   key_deleting: 'this key is being deleted',
+  label_on_master: 'this is a master key, which is never lent to a machine: leave out --label',
   location_missing: 'this key needs to know where its platform holds it; add --at-project or --at-region',
   location_bad_value: 'check the value of --at-project or --at-region',
   location_field_unknown: 'this platform does not take that --at option',
